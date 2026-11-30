@@ -287,9 +287,9 @@ class TestDeviceSignInToInbox:
     def test_full_resource_scopes_also_count(self, token_dir: Path) -> None:
         full = f"{msauth.IMAP_SCOPE} {msauth.SMTP_SCOPE} offline_access"
         bare = "imap.accessasuser.all SMTP.Send"
-        assert msauth.has_required_scopes(full)
-        assert msauth.has_required_scopes(bare)
-        assert not msauth.has_required_scopes("https://graph.microsoft.com/IMAP.AccessAsUser.All")
+        assert not msauth.missing_required_scopes(full)
+        assert not msauth.missing_required_scopes(bare)
+        assert msauth.missing_required_scopes("https://graph.microsoft.com/IMAP.AccessAsUser.All")
 
     def test_stale_access_token_is_refreshed_once(
         self, token_dir: Path, identity: FakeIdentityPlatform, imap_server: FakeOutlookIMAP

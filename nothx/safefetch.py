@@ -276,11 +276,6 @@ def redacted_url(url: str, *, include_scheme: bool = True) -> str:
     return f"{prefix}{host}/(redacted)"
 
 
-def _redacted_url(url: str) -> str:
-    """Backward-compatible internal wrapper used by redirect logging."""
-    return redacted_url(url, include_scheme=False)
-
-
 def _browser_response_headers(response: object, *, include_cookies: bool = False) -> dict[str, str]:
     excluded = {
         "set-cookie",
@@ -391,4 +386,8 @@ def safe_fetch(
                 current_method = "GET"
                 current_data = None
             redirects += 1
-            logger.debug("Following redirect %d to %s", redirects, _redacted_url(current_url))
+            logger.debug(
+                "Following redirect %d to %s",
+                redirects,
+                redacted_url(current_url, include_scheme=False),
+            )

@@ -3,21 +3,15 @@
 import logging
 from typing import Any
 
-from .base import BaseAIProvider, ProviderError, ProviderErrorType, ProviderResponse
+from .base import (
+    BaseAIProvider,
+    ProviderError,
+    ProviderErrorType,
+    ProviderResponse,
+    sanitize_error_message,
+)
 
 logger = logging.getLogger("nothx.providers.gemini")
-
-
-def _sanitize_error_message(error: Exception) -> str:
-    """Sanitize error message to avoid exposing API keys."""
-    msg = str(error)
-    # Common patterns that might contain API keys
-    sensitive_patterns = ["api_key=", "api-key=", "authorization:", "bearer ", "aiza"]
-    msg_lower = msg.lower()
-    for pattern in sensitive_patterns:
-        if pattern in msg_lower:
-            return "API error (details redacted for security)"
-    return msg
 
 
 class GeminiProvider(BaseAIProvider):
@@ -100,7 +94,7 @@ class GeminiProvider(BaseAIProvider):
         except google_exceptions.PermissionDenied as e:
             raise ProviderError(
                 error_type=ProviderErrorType.AUTHENTICATION_ERROR,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "aiza"),
                 provider=self.name,
                 retryable=False,
                 cause=e,
@@ -124,7 +118,7 @@ class GeminiProvider(BaseAIProvider):
         except Exception as e:
             raise ProviderError(
                 error_type=ProviderErrorType.UNKNOWN,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "aiza"),
                 provider=self.name,
                 retryable=False,
                 cause=e,
@@ -148,4 +142,4 @@ class GeminiProvider(BaseAIProvider):
                 "Google Generative AI SDK not installed. Run: pip install google-generativeai",
             )
         except Exception as e:
-            return False, _sanitize_error_message(e)
+            return False, sanitize_error_message(e, "aiza")

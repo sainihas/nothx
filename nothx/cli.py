@@ -1730,29 +1730,6 @@ def _build_version_line(config: Config) -> str:
     return " · ".join(status_parts)
 
 
-def _get_previous_run_summary_text() -> str | None:
-    """Get brief summary text from the last run, or None."""
-    import sqlite3
-
-    try:
-        activity = db.get_activity_log(limit=1)
-        if activity and activity[0].get("type") == "run":
-            r = activity[0]
-            timestamp = r.get("timestamp", "")
-            try:
-                ts_dt = datetime.fromisoformat(timestamp)
-                time_ago = humanize.naturaltime(ts_dt)
-            except (ValueError, TypeError):
-                time_ago = "recently"
-
-            unsubbed = r.get("auto_unsubbed", 0)
-            if unsubbed > 0:
-                return f"Last run {time_ago} · unsubscribed from {unsubbed} sender{'s' if unsubbed != 1 else ''}"
-    except (sqlite3.Error, OSError):
-        pass
-    return None
-
-
 def _show_welcome_screen() -> None:
     """Show welcome screen with gradient panel and interactive command selector."""
     config = Config.load()

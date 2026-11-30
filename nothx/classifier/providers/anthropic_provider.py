@@ -6,7 +6,13 @@ import time
 from concurrent.futures import CancelledError
 from typing import Any
 
-from .base import BaseAIProvider, ProviderError, ProviderErrorType, ProviderResponse
+from .base import (
+    BaseAIProvider,
+    ProviderError,
+    ProviderErrorType,
+    ProviderResponse,
+    sanitize_error_message,
+)
 
 logger = logging.getLogger("nothx.providers.anthropic")
 
@@ -31,18 +37,6 @@ MODEL_REPLACEMENTS = {
 def _normalize_model(model: str) -> str:
     """Map retired or ambiguous Anthropic model IDs to current API models."""
     return MODEL_REPLACEMENTS.get(model, model)
-
-
-def _sanitize_error_message(error: Exception) -> str:
-    """Sanitize error message to avoid exposing API keys."""
-    msg = str(error)
-    # Common patterns that might contain API keys
-    sensitive_patterns = ["api_key=", "api-key=", "authorization:", "bearer ", "sk-"]
-    msg_lower = msg.lower()
-    for pattern in sensitive_patterns:
-        if pattern in msg_lower:
-            return "API error (details redacted for security)"
-    return msg
 
 
 class AnthropicProvider(BaseAIProvider):
@@ -216,7 +210,7 @@ class AnthropicProvider(BaseAIProvider):
         except anthropic.AuthenticationError as e:
             raise ProviderError(
                 error_type=ProviderErrorType.AUTHENTICATION_ERROR,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "sk-"),
                 provider=self.name,
                 retryable=False,
                 cause=e,
@@ -226,7 +220,7 @@ class AnthropicProvider(BaseAIProvider):
                 error_type=ProviderErrorType.CONNECTION_ERROR
                 if e.status_code >= 500
                 else ProviderErrorType.INVALID_REQUEST,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "sk-"),
                 provider=self.name,
                 retryable=e.status_code >= 500,
                 cause=e,
@@ -250,7 +244,7 @@ class AnthropicProvider(BaseAIProvider):
         except Exception as e:
             raise ProviderError(
                 error_type=ProviderErrorType.UNKNOWN,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "sk-"),
                 provider=self.name,
                 retryable=False,
                 cause=e,
@@ -272,4 +266,4 @@ class AnthropicProvider(BaseAIProvider):
         except ImportError:
             return False, "Anthropic SDK not installed. Run: pip install anthropic"
         except Exception as e:
-            return False, _sanitize_error_message(e)
+            return False, sanitize_error_message(e, "sk-")

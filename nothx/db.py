@@ -15,7 +15,7 @@ import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -1511,6 +1511,36 @@ def list_message_refs(
         return [dict(row) for row in rows]
 
 
+def list_message_refs_by_subscription(
+    subscription_ids: "Iterable[int]", *, limit: int = 500
+) -> dict[int, list[dict[str, Any]]]:
+    """``list_message_refs(subscription_id=...)`` for many subscriptions in one pass.
+
+    Each list holds exactly what the single-subscription call returns: the
+    same order and at most ``limit`` rows per subscription.
+    """
+    ids = sorted(set(subscription_ids))
+    result: dict[int, list[dict[str, Any]]] = {subscription_id: [] for subscription_id in ids}
+    if limit < 1 or not ids:
+        return result
+    with get_db() as conn:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            rows = conn.execute(
+                f"""
+                SELECT * FROM message_refs
+                WHERE subscription_id IN ({",".join("?" * len(chunk))})
+                ORDER BY subscription_id, COALESCE(received_at, scanned_at) DESC, id DESC
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                bucket = result[row["subscription_id"]]
+                if len(bucket) < limit:
+                    bucket.append(dict(row))
+    return result
+
+
 def get_or_create_unsubscribe_operation(
     subscription_id: int,
     operation_key: str,
@@ -2602,6 +2632,34 @@ def get_locally_cleaned_message_keys(
             (subscription_id, subscription_id),
         ).fetchall()
     return {key for row in rows if (key := message_cleanup_key(*row)) is not None}
+
+
+def get_locally_cleaned_message_keys_by_subscription(
+    subscription_ids: "Iterable[int]",
+) -> dict[int, set[tuple[str, str, str, str]]]:
+    """``get_locally_cleaned_message_keys(subscription_id=...)`` for many subscriptions."""
+    ids = set(subscription_ids)
+    result: dict[int, set[tuple[str, str, str, str]]] = {
+        subscription_id: set() for subscription_id in ids
+    }
+    if not ids:
+        return result
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT o.subscription_id, m.account,
+                      COALESCE(NULLIF(m.message_id, ''),
+                          CASE WHEN json_valid(m.bulk_evidence_json)
+                          THEN json_extract(m.bulk_evidence_json, '$.cleanup_identity') END),
+                      m.from_address, m.received_at
+               FROM mailbox_actions a
+               JOIN unsubscribe_operations o ON o.id = a.operation_id
+               JOIN message_refs m ON m.id = a.message_ref_id
+               WHERE o.affects_subscription = 0 AND a.outcome IN ('moved', 'partial')"""
+        ).fetchall()
+    for subscription_id, *fields in rows:
+        if subscription_id in result and (key := message_cleanup_key(*fields)) is not None:
+            result[subscription_id].add(key)
+    return result
 
 
 def get_operation_metrics(

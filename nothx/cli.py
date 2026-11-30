@@ -561,11 +561,36 @@ class StoredEvidence:
     not_junk: bool
 
 
+_EVIDENCE_MESSAGE_LIMIT = 100_000
+
+
 def _stored_folder_evidence(subscription_id: int, *, include_auth: bool = True) -> StoredEvidence:
     """Summarize stored per-message folder and threat evidence for one identity."""
-    hard_threat = junk = inbox = not_junk = False
     locally_cleaned = db.get_locally_cleaned_message_keys(subscription_id=subscription_id)
-    for message in db.list_message_refs(subscription_id=subscription_id, limit=100_000):
+    messages = db.list_message_refs(subscription_id=subscription_id, limit=_EVIDENCE_MESSAGE_LIMIT)
+    return _summarize_folder_evidence(messages, locally_cleaned, include_auth=include_auth)
+
+
+def _stored_folder_evidence_many(subscription_ids: list[int]) -> dict[int, StoredEvidence]:
+    """``_stored_folder_evidence`` for many identities, reading the database twice in all."""
+    cleaned = db.get_locally_cleaned_message_keys_by_subscription(subscription_ids)
+    messages = db.list_message_refs_by_subscription(subscription_ids, limit=_EVIDENCE_MESSAGE_LIMIT)
+    return {
+        subscription_id: _summarize_folder_evidence(
+            messages[subscription_id], cleaned[subscription_id]
+        )
+        for subscription_id in messages
+    }
+
+
+def _summarize_folder_evidence(
+    messages: list[dict[str, Any]],
+    locally_cleaned: set[tuple[str, str, str, str]],
+    *,
+    include_auth: bool = True,
+) -> StoredEvidence:
+    hard_threat = junk = inbox = not_junk = False
+    for message in messages:
         try:
             flags = json.loads(message.get("flags_json") or "[]")
         except (TypeError, json.JSONDecodeError):
@@ -2787,6 +2812,7 @@ def _run_scan(
         }
         if ai_preview:
             classification_options["allow_ai"] = True
+        stored_subscriptions: list[tuple[SenderStats, int]] = []
         for sender in sender_stats.values():
             if not (sender.account_key and sender.identity_kind and sender.identity_value):
                 continue
@@ -2796,8 +2822,12 @@ def _run_scan(
                 identity_value=sender.identity_value,
             )
             if subscription is not None:
-                stored = _stored_folder_evidence(subscription["id"])
-                sender.stored_inbox_evidence = stored.inbox or stored.not_junk
+                stored_subscriptions.append((sender, int(subscription["id"])))
+        # Nothing is written between these reads, so one batched read is exact.
+        stored_evidence = _stored_folder_evidence_many([sid for _, sid in stored_subscriptions])
+        for sender, subscription_id in stored_subscriptions:
+            stored = stored_evidence[subscription_id]
+            sender.stored_inbox_evidence = stored.inbox or stored.not_junk
         classifications = engine.classify_batch(
             list(sender_stats.values()), **classification_options
         )

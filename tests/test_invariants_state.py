@@ -15,7 +15,7 @@ from nothx import db
 from nothx.config import AccountConfig, Config, get_config_path
 from nothx.timeutil import ensure_utc
 
-from .invariant_support import EXAMPLES, PROPERTY, doc, isolated_state
+from .invariant_support import EXAMPLES, PROPERTY, isolated_state
 
 __all__ = ["isolated_state"]
 
@@ -56,12 +56,21 @@ def test_inv27_cursor_is_monotonic_within_one_uidvalidity(isolated_state: Path, 
         previous = (row["uidvalidity"], row["last_uid"])
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-27"))
 def test_inv27_unknown_uidvalidity_does_not_rewind_the_cursor(isolated_state: Path) -> None:
     del isolated_state
     db.upsert_mailbox_state("me@example.com", "INBOX", "inbox", uidvalidity=70, last_uid=500)
     row = db.upsert_mailbox_state("me@example.com", "INBOX", "inbox", uidvalidity=None, last_uid=3)
     assert (row["uidvalidity"], row["last_uid"]) == (70, 500)
+    row = db.upsert_mailbox_state(
+        "me@example.com", "INBOX", "inbox", uidvalidity=None, last_uid=600
+    )
+    assert (row["uidvalidity"], row["last_uid"]) == (70, 600)
+    row = db.upsert_mailbox_state("me@example.com", "INBOX", "inbox", uidvalidity=71, last_uid=2)
+    assert (row["uidvalidity"], row["last_uid"]) == (71, 2)
+    row = db.upsert_mailbox_state(
+        "me@example.com", "INBOX", "inbox", uidvalidity=None, last_uid=1, allow_uid_regression=True
+    )
+    assert (row["uidvalidity"], row["last_uid"]) == (71, 1)
 
 
 # INV-28 / INV-29 ---------------------------------------------------------------

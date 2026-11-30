@@ -538,12 +538,15 @@ def _candidate(uri: str, context: str, source: str) -> FooterUnsubscribeCandidat
     evidence = _EVIDENCE_RE.search(f"{context} {urllib.parse.unquote(uri)}")
     if not evidence:
         return None
-    scheme = urllib.parse.urlsplit(uri).scheme.casefold()
-    if scheme == "https" and _https_is_safe(uri):
-        pass
-    elif scheme == "mailto" and _mailto_is_safe(uri):
-        pass
-    else:
+    try:
+        # One malformed link must not discard the other candidates.
+        scheme = urllib.parse.urlsplit(uri).scheme.casefold()
+        safe = (scheme == "https" and _https_is_safe(uri)) or (
+            scheme == "mailto" and _mailto_is_safe(uri)
+        )
+    except ValueError:
+        return None
+    if not safe:
         return None
     return FooterUnsubscribeCandidate(
         uri=uri,

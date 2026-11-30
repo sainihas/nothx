@@ -160,9 +160,11 @@ def confirmation_request(body: str, page_url: str) -> tuple[str, str, bytes | No
             r"\ball\b(?:\s+\w+){0,2}\s+(?:emails?|communications|messages|mail)\b", form_text
         ):
             continue
-        target = urljoin(page_url, form.action)
-        dest = urlsplit(target)
         try:
+            # A malformed action (e.g. an unclosed IPv6 bracket) is this form's
+            # problem, not a transport failure: leave the form alone.
+            target = urljoin(page_url, form.action)
+            dest = urlsplit(target)
             same_origin = (dest.hostname, dest.port) == (source.hostname, source.port)
         except ValueError:
             continue

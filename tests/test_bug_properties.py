@@ -118,9 +118,10 @@ def test_pr29_list_unsubscribe_urls_keep_their_commas(domain, path, query, mailt
     groups = [f"<{url}>"] if mailto is None else [f"<mailto:{mailto}>", f"<{url}>"]
     header = _header(list_unsubscribe=", ".join(groups))
 
-    assert header.list_unsubscribe_url == url
+    targets = header.list_unsubscribe_targets
+    assert [t for t in targets if t.lower().startswith(("https://", "http://"))] == [url]
     if mailto is not None:
-        assert header.list_unsubscribe_mailto == f"mailto:{mailto}"
+        assert [t for t in targets if t.lower().startswith("mailto:")] == [f"mailto:{mailto}"]
 
 
 @EXAMPLES

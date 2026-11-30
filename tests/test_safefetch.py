@@ -425,14 +425,14 @@ class TestPinnedTransport:
             safefetch._validate_host("broken.example")
 
     def test_redacted_log_destination_never_contains_path_or_query(self):
-        redacted = safefetch._redacted_url(
-            "https://example.com/unsubscribe/opaque-token?recipient=secret"
+        redacted = safefetch.redacted_url(
+            "https://example.com/unsubscribe/opaque-token?recipient=secret", include_scheme=False
         )
         assert redacted.endswith(".redacted/(redacted)")
         assert "example.com" not in redacted
         assert "secret" not in redacted
         assert "opaque" not in redacted
-        assert safefetch._redacted_url("https://[") == "[invalid URL]"
+        assert safefetch.redacted_url("https://[", include_scheme=False) == "[invalid URL]"
 
     def test_redaction_hides_token_bearing_subdomains_but_is_stable(self):
         first = safefetch.redacted_url("https://recipient-secret.mailer.example/u")

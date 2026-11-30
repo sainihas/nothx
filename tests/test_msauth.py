@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import stat
@@ -411,7 +410,7 @@ class TestTokenCache:
 class TestConsentAndAccess:
     def test_scope_helpers_are_case_insensitive_and_precise(self) -> None:
         granted = f"{msauth.IMAP_SCOPE.lower()} {msauth.SMTP_SCOPE} unrelated"
-        assert msauth.has_required_scopes(granted)
+        assert msauth.missing_required_scopes(granted) == ()
         assert msauth.missing_required_scopes(msauth.IMAP_SCOPE) == (msauth.SMTP_SCOPE,)
 
     def test_missing_smtp_requires_reconsent(self, token_dir: Path) -> None:
@@ -477,10 +476,6 @@ class TestXOAuth2:
         expected = b"user=user@live.com\x01auth=Bearer access-token\x01\x01"
 
         assert msauth.build_xoauth2_bytes("user@live.com", "access-token") == expected
-        assert (
-            base64.b64decode(msauth.build_xoauth2_base64("user@live.com", "access-token"))
-            == expected
-        )
 
     def test_rejects_sasl_delimiter_in_values(self) -> None:
         with pytest.raises(ValueError):

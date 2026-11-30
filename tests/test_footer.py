@@ -15,7 +15,6 @@ from nothx.footer import (
     InlineTextPart,
     candidate_fingerprint,
     extract_footer_candidates,
-    redact_footer_uri,
     select_footer_parts,
 )
 
@@ -323,21 +322,7 @@ class TestCandidateExtraction:
         assert quoted_result.candidates[0].uri == "https://quoted.example/u?token=x"
 
 
-class TestRedactionAndFingerprinting:
-    def test_redaction_removes_tokens_and_mailto_local_part(self) -> None:
-        assert (
-            redact_footer_uri("https://Example.com/unsub/path?token=secret#fragment")
-            == "https://example.com/unsub/path"
-        )
-        assert (
-            redact_footer_uri("mailto:opaque-token@example.com?body=secret")
-            == "mailto:<redacted>@example.com"
-        )
-        assert (
-            redact_footer_uri("https://example.com/u/0123456789abcdef0123456789abcdef?token=secret")
-            == "https://example.com/u/[redacted]"
-        )
-
+class TestFingerprinting:
     def test_fingerprint_is_stable_without_exposing_target(self) -> None:
         uri = "https://example.com/u?secret=token"
         assert candidate_fingerprint(uri) == candidate_fingerprint(uri)

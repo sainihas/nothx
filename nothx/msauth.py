@@ -11,7 +11,6 @@ partially serialized refresh token behind.
 
 from __future__ import annotations
 
-import base64
 import fcntl
 import json
 import os
@@ -357,14 +356,6 @@ def missing_required_scopes(
     """Return required resource scopes absent from a token response/cache entry."""
     granted = {_scope_key(scope) for scope in _scope_values(granted_scope)}
     return tuple(scope for scope in required_scopes if _scope_key(scope) not in granted)
-
-
-def has_required_scopes(
-    granted_scope: object,
-    required_scopes: Sequence[str] = REQUIRED_RESOURCE_SCOPES,
-) -> bool:
-    """Return whether all required resource scopes were granted."""
-    return not missing_required_scopes(granted_scope, required_scopes)
 
 
 def _empty_cache() -> dict[str, Any]:
@@ -742,8 +733,3 @@ def build_xoauth2_bytes(email: str, access_token: str) -> bytes:
     if "\x01" in email or "\x01" in access_token:
         raise ValueError("XOAUTH2 values must not contain control-A")
     return f"user={email}\x01auth=Bearer {access_token}\x01\x01".encode()
-
-
-def build_xoauth2_base64(email: str, access_token: str) -> str:
-    """Build base64 XOAUTH2 text for SMTP's ``AUTH XOAUTH2`` command."""
-    return base64.b64encode(build_xoauth2_bytes(email, access_token)).decode("ascii")

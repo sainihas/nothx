@@ -181,7 +181,14 @@ def test_inv30_environment_secrets_are_never_written_to_disk(
 
 
 @PROPERTY
-@given(st.datetimes(timezones=st.none() | st.timezones()))
+# Fixed offsets only: every datetime nothx parses carries a numeric offset, and
+# zoneinfo DST-gap times are a stdlib comparison quirk, not a nothx property.
+@given(
+    st.datetimes(
+        timezones=st.none()
+        | st.integers(-23 * 60, 23 * 60).map(lambda m: timezone(timedelta(minutes=m)))
+    )
+)
 def test_inv31_ensure_utc_is_idempotent_and_keeps_aware_instants(value: datetime) -> None:
     try:
         coerced = ensure_utc(value)

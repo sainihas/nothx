@@ -405,18 +405,27 @@ class ClassificationEngine:
             )
         )
 
+    @staticmethod
+    def _has_block_evidence(sender: SenderStats) -> bool:
+        return bool(
+            sender.authenticated_emails > 0
+            or sender.provider_threat
+            or sender.phishing_emails
+            or sender.junk_emails
+            or sender.junk_keyword_emails
+        )
+
     def _apply_action_policy(
         self, sender: SenderStats, classification: Classification
     ) -> Classification:
         """Turn a content preference into a safe executable disposition."""
+        # A user rule stays authoritative when its own policy outcome (a local
+        # block for a rule with no unsubscribe method) passes through again.
+        user_rule = "user_rule" in (classification.source, classification.original_source)
         if (
             classification.action is Action.BLOCK
-            and classification.source != "user_rule"
-            and sender.authenticated_emails <= 0
-            and not sender.provider_threat
-            and not sender.phishing_emails
-            and not sender.junk_emails
-            and not sender.junk_keyword_emails
+            and not user_rule
+            and not self._has_block_evidence(sender)
         ):
             return Classification(
                 email_type=classification.email_type,
@@ -429,7 +438,7 @@ class ClassificationEngine:
             )
         if (
             classification.action is Action.KEEP
-            and classification.source != "user_rule"
+            and not user_rule
             and classification.email_type in (EmailType.TRANSACTIONAL, EmailType.SECURITY)
             and sender.authenticated_emails <= 0
         ):
@@ -444,7 +453,7 @@ class ClassificationEngine:
             )
         if (
             classification.action is Action.BLOCK
-            and classification.source != "user_rule"
+            and not user_rule
             and (
                 classification.email_type in (EmailType.TRANSACTIONAL, EmailType.SECURITY)
                 or self._is_protected(sender.domain)
@@ -461,7 +470,7 @@ class ClassificationEngine:
                 original_source=classification.original_source or classification.source,
             )
         if (
-            classification.source != "user_rule"
+            not user_rule
             and classification.action in (Action.UNSUB, Action.BLOCK)
             and (
                 classification.email_type is EmailType.COLD_OUTREACH
@@ -515,6 +524,21 @@ class ClassificationEngine:
                 original_source=classification.original_source or classification.source,
             )
         if not sender.has_unsubscribe:
+            if not self._has_block_evidence(sender):
+                # Admitted on the server's $CanUnsubscribe alone: that is
+                # unsubscribe evidence, not the evidence a local block needs.
+                # This holds for user rules too, which the auth check above
+                # already sends to review when authentication is unknown.
+                return Classification(
+                    email_type=classification.email_type,
+                    action=Action.REVIEW,
+                    confidence=classification.confidence,
+                    reasoning=f"{classification.reasoning}; no safe unsubscribe method "
+                    "and authentication is unknown",
+                    source="auth_policy",
+                    recommended_action=classification.recommended_action or classification.action,
+                    original_source=classification.original_source or classification.source,
+                )
             return Classification(
                 email_type=classification.email_type,
                 action=Action.BLOCK,

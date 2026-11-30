@@ -231,7 +231,6 @@ def test_inv12_inv13_action_policy_exhaustive(isolated_state: Path) -> None:
             assert result.email_type not in GUARDED_TYPES, values
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-14"))
 def test_inv14_automatic_block_always_has_block_evidence(isolated_state: Path) -> None:
     del isolated_state
     engines = _engines()
@@ -242,6 +241,29 @@ def test_inv14_automatic_block_always_has_block_evidence(isolated_state: Path) -
             assert has_block_evidence(sender), values
         again = engine._apply_action_policy(sender, result)
         assert again.action is result.action, values
+
+
+def test_inv14_can_unsubscribe_without_a_method_goes_to_review(isolated_state: Path) -> None:
+    del isolated_state
+    engine = ClassificationEngine(engine_config())
+    sender = SenderStats(
+        domain=PLAIN,
+        total_emails=4,
+        authenticated_emails=0,
+        can_unsubscribe_emails=1,
+        has_unsubscribe=False,
+    )
+    for source in ("ai", "user_rule"):
+        given_class = Classification(EmailType.MARKETING, Action.UNSUB, 0.9, "r", source)
+        result = engine._apply_action_policy(sender, given_class)
+        assert result.action is Action.REVIEW
+        assert result.recommended_action is Action.UNSUB
+
+    authenticated = SenderStats(domain=PLAIN, total_emails=4, seen_emails=1, authenticated_emails=1)
+    rule = Classification(EmailType.MARKETING, Action.UNSUB, 0.9, "r", "user_rule")
+    blocked = engine._apply_action_policy(authenticated, rule)
+    assert blocked.action is Action.BLOCK and blocked.source == "method_policy"
+    assert engine._apply_action_policy(authenticated, blocked) == blocked
 
 
 # INV-15 -----------------------------------------------------------------------

@@ -155,6 +155,7 @@ class IMAPConnection:
         self.last_fetch_uidvalidity: int | None = None
         self.last_fetch_highest_uid = 0
         self.last_fetch_complete = False
+        self.last_fetch_skipped_unparseable = 0
         self.last_fetch_mailbox_total: int | None = None
         self.last_fetch_selected = 0
         self.last_fetch_scope = "lookback"
@@ -357,6 +358,7 @@ class IMAPConnection:
         self.last_fetch_uidvalidity = None
         self.last_fetch_highest_uid = 0
         self.last_fetch_complete = False
+        self.last_fetch_skipped_unparseable = 0
         self.last_fetch_mailbox_total = None
         self.last_fetch_selected = 0
         self.last_fetch_scope = "lookback"
@@ -546,10 +548,19 @@ class IMAPConnection:
                         is_seen = any(flag.casefold() == "\\seen" for flag in system_flags)
                         labels = self._parse_gmail_labels(metadata)
 
-                        msg = email.message_from_bytes(response_part[1])
-
-                        header = self._parse_header(msg, is_seen)
+                        try:
+                            header = self._parse_header(
+                                email.message_from_bytes(response_part[1]), is_seen
+                            )
+                        except (email.errors.MessageError, ValueError) as error:
+                            logger.debug("Unparseable message headers: %s", error)
+                            header = None
                         if not header:
+                            # The server delivered this message; only its header
+                            # content is unusable. Leave it unchanged and count it,
+                            # like an invalid From, so the checkpoint can advance.
+                            self.last_fetch_skipped_unparseable += 1
+                            parsed_uids.add(uid)
                             continue
 
                         header.mailbox_name = folder
@@ -633,9 +644,10 @@ class IMAPConnection:
                     "total_messages": len(message_ids),
                 },
             )
-        # A checkpoint is safe only when every requested UID produced a valid
-        # header. Otherwise advancing past a malformed/omitted response would
-        # permanently skip that message.
+        # A checkpoint is safe only when every requested UID was returned with
+        # its metadata and either parsed or counted as unparseable. Advancing
+        # past an omitted or malformed server response would permanently skip
+        # a message nothing has looked at.
         self.last_fetch_complete = fetch_errors == 0 and all_requested_uids_parsed
 
     def _has_capability(self, capability: str) -> bool:
@@ -904,6 +916,14 @@ class IMAPConnection:
 
     def _parse_header(self, msg: Message, is_seen: bool) -> EmailHeader | None:
         """Parse an email message into an EmailHeader."""
+
+        def get(name: str) -> str | None:
+            value = msg.get(name)
+            return None if value is None else _header_text(value)
+
+        def get_all(name: str, *, lossless: bool = False) -> list[str]:
+            return [_header_text(value, lossless=lossless) for value in msg.get_all(name, [])]
+
         try:
             # Decode sender
             sender_raw = msg.get("From", "")
@@ -915,7 +935,7 @@ class IMAPConnection:
 
             # Parse date with fallback. Normalize everything to aware UTC:
             # mixing naive and aware datetimes makes min()/sorted() raise TypeError.
-            date_str = msg.get("Date", "")
+            date_str = get("Date") or ""
             try:
                 date = email.utils.parsedate_to_datetime(date_str)
             except (TypeError, ValueError) as e:
@@ -932,12 +952,12 @@ class IMAPConnection:
 
             # Detect ESP by the first fingerprint header present
             esp = next(
-                (name for field, name in ESP_HEADER_MAP.items() if msg.get(field)),
+                (name for field, name in ESP_HEADER_MAP.items() if get(field)),
                 None,
             )
 
-            auth_source = msg.get("X-MS-Exchange-Organization-AuthSource", "")
-            auth_headers = msg.get_all("Authentication-Results", [])
+            auth_source = get("X-MS-Exchange-Organization-AuthSource") or ""
+            auth_headers = get_all("Authentication-Results")
             exchange_import = auth_source.strip().rstrip(".").casefold().endswith(
                 _EXCHANGE_HOST_SUFFIXES
             ) and is_trusted_import(auth_headers, self.account.provider)
@@ -953,36 +973,37 @@ class IMAPConnection:
                 imported_threat = parse_provider_signals(msg, "outlook").threat
                 if imported_threat:
                     provider_signals = replace(provider_signals, threat=imported_threat)
-            unsubscribe_values = msg.get_all("List-Unsubscribe", [])
-            unsubscribe_post_values = msg.get_all("List-Unsubscribe-Post", [])
+            # Unsubscribe targets are contacted verbatim: never guess at bytes.
+            unsubscribe_values = get_all("List-Unsubscribe", lossless=True)
+            unsubscribe_post_values = get_all("List-Unsubscribe-Post", lossless=True)
 
             def _lower(name: str) -> str | None:
-                value = msg.get(name)
+                value = get(name)
                 return value.strip().lower() if value else None
 
             return EmailHeader(
                 sender=sender,
                 subject=subject,
                 date=date,
-                message_id=msg.get("Message-ID", ""),
+                message_id=get("Message-ID") or "",
                 list_unsubscribe=unsubscribe_values[0] if unsubscribe_values else None,
                 list_unsubscribe_post=(
                     unsubscribe_post_values[0] if unsubscribe_post_values else None
                 ),
-                x_mailer=msg.get("X-Mailer"),
+                x_mailer=get("X-Mailer"),
                 is_seen=is_seen,
-                list_id=msg.get("List-Id"),
+                list_id=get("List-Id"),
                 precedence=_lower("Precedence"),
                 auto_submitted=_lower("Auto-Submitted"),
-                feedback_id=msg.get("Feedback-ID"),
-                return_path=msg.get("Return-Path"),
+                feedback_id=get("Feedback-ID"),
+                return_path=get("Return-Path"),
                 esp=esp,
                 dkim_pass=verdicts.dkim,
                 spf_pass=verdicts.spf,
                 dmarc_pass=verdicts.dmarc,
                 authentication=verdicts.evidence,
                 dkim_covers_unsubscribe=dkim_covers_unsubscribe(
-                    msg.get_all("DKIM-Signature", []),
+                    get_all("DKIM-Signature"),
                     verdicts,
                     from_domain=from_domain,
                 ),
@@ -1017,6 +1038,34 @@ class IMAPConnection:
             return "".join(result)
         except Exception:
             return str(value)
+
+
+def _header_text(value: object, *, lossless: bool = False) -> str:
+    """Return a header value as text.
+
+    The compat32 parser returns an ``email.header.Header`` instead of ``str`` for
+    a header holding raw 8-bit bytes. UTF-8 bytes (RFC 6532) decode exactly.
+    Other bytes become U+FFFD, which no identity or list check accepts; with
+    ``lossless`` they raise ``ValueError`` instead, for headers that are acted on
+    verbatim, so the message is skipped rather than acted on with a guess.
+    """
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, Header):
+        return str(value)
+    parts: list[str] = []
+    for part, charset in decode_header(value):
+        if isinstance(part, str):
+            parts.append(part)
+            continue
+        codec = charset if charset and charset != "unknown-8bit" else "utf-8"
+        try:
+            parts.append(part.decode(codec))
+        except (LookupError, UnicodeDecodeError):
+            if lossless:
+                raise ValueError("Header bytes are not valid UTF-8") from None
+            parts.append(part.decode("utf-8", errors="replace"))
+    return "".join(parts)
 
 
 def test_account(account: AccountConfig) -> tuple[bool, str]:

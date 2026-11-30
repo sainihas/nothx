@@ -332,6 +332,11 @@ class EmailHeader:
             or domain.endswith(".")
         ):
             return ""
+        # The identity is stored casefolded beside this lowercased address, and
+        # the database re-parses it; an address that changes under either
+        # (``straße``, a quoted ``"x;y"`` local part) could never be stored.
+        if addr.casefold() != addr or email.utils.parseaddr(addr)[1].strip().lower() != addr:
+            return ""
         return addr
 
     @property

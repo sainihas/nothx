@@ -15,7 +15,7 @@ from nothx.mailbox import MailboxDiscovery
 from nothx.models import EmailHeader, SubscriptionIdentity
 from nothx.scanner import _stats_for_emails, scan_inbox
 
-from .invariant_support import FIXED_DATE, PROPERTY, doc, isolated_state
+from .invariant_support import FIXED_DATE, PROPERTY, isolated_state
 
 __all__ = ["isolated_state"]
 
@@ -102,25 +102,39 @@ def test_inv03_ascii_dot_atom_identities_persist_unchanged(address: str) -> None
     assert db._normalize_identity("from", header.sender_address) == identity.value
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-03"), raises=ValueError)
 @pytest.mark.parametrize(
     "sender",
     [
         pytest.param('"x;y@example.com"', id="quoted-whole-address"),
         pytest.param("straße@example.de", id="casefold-differs-from-lower"),
+        pytest.param("ſale@example.com", id="long-s"),
     ],
 )
-def test_inv03_every_accepted_sender_identity_is_storable(
-    isolated_state: Path, sender: str
-) -> None:
+def test_inv03_unstorable_sender_identities_are_left_alone(sender: str) -> None:
+    # The scanner skips and counts a message whose From it cannot store.
+    assert make_header(sender).sender_address == ""
+
+
+@pytest.mark.parametrize("sender", ["José <josé@example.com>", "news@example.com"])
+def test_inv03_storable_sender_identities_are_kept(isolated_state: Path, sender: str) -> None:
     del isolated_state
     header = make_header(sender)
-    assert header.sender_address, "the scanner keeps this message"
+    assert header.sender_address
     row = _persist_like_scanner(header)
     assert row["identity_value"] == header.subscription_identity.value
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-03"), raises=ValueError)
+@PROPERTY
+@given(HEADER_TEXT)
+def test_inv03_every_kept_sender_identity_is_storable(sender: str) -> None:
+    header = make_header(sender)
+    if not header.sender_address:
+        return
+    identity = header.subscription_identity
+    assert db._normalize_identity(identity.kind, identity.value) == identity.value
+    assert db._normalize_identity("from", header.sender_address) == identity.value
+
+
 def test_inv03_one_hostile_from_header_does_not_abort_the_scan(isolated_state: Path) -> None:
     del isolated_state
     hostile = make_header(
@@ -145,8 +159,9 @@ def test_inv03_one_hostile_from_header_does_not_abort_the_scan(isolated_state: P
     conn.fetch_marketing_emails.side_effect = fetch
     config = Config(scan_junk=False, accounts={"main": AccountConfig("gmail", "me@example.com")})
     with patch("nothx.scanner.IMAPConnection", return_value=conn):
-        scan_inbox(config)
+        result = scan_inbox(config)
     assert db.get_mailbox_state("me@example.com", "INBOX")["last_uid"] == 1
+    assert result.skipped_invalid_senders == 1
 
 
 # INV-04 -----------------------------------------------------------------------

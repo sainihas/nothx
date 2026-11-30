@@ -358,6 +358,13 @@ exemptions, so a rule's own `method_policy` block is stable when the policy runs
 again. Tests: `test_inv14_automatic_block_always_has_block_evidence`,
 `test_inv14_can_unsubscribe_without_a_method_goes_to_review`.
 
+A provider junk or phishing verdict is block evidence except for a protected
+sender (From domain or List-Id in `never_unsub_domains` or
+`always_confirm_domains`): there the verdict alone gives REVIEW, and a block
+also needs failed authentication (every delivery strongly failed, or none
+authenticated and DMARC, DKIM or SPF failed). Test:
+`test_provider_junk_from_a_protected_sender_needs_failed_auth_to_block`.
+
 ### INV-15
 
 **With AI unavailable, `classify(sender)` and

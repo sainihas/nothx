@@ -65,7 +65,8 @@ _LABEL = st.from_regex(r"[a-z][a-z0-9]{0,9}", fullmatch=True)
 DOMAINS = st.builds(
     lambda labels, tld: ".".join([*labels, tld]),
     st.lists(_LABEL, min_size=1, max_size=3),
-    st.sampled_from(["com", "org", "net", "example"]),
+    # Reserved namespaces only (RFC 2606 / AGENTS.md): no real registrable domain.
+    st.sampled_from(["example", "example.com", "example.org", "example.net"]),
 )
 LOCAL_PARTS = st.from_regex(r"[a-z][a-z0-9._+-]{0,14}[a-z0-9]", fullmatch=True).filter(
     lambda value: ".." not in value
@@ -736,7 +737,9 @@ def test_pr60_welcome_mail_is_not_protected(brand, tail):
     """One welcome email kept a sender's later sales mail out of cleanup."""
     from nothx.classifier.heuristics import has_protected_subject
 
-    assume(brand.lower() not in {"order", "account", "billing", "payment", "login", "security"})
+    # A brand that is itself protected wording ("Receipt", "Invoice", "Verify") is
+    # protected on its own; the property is about the welcome wording alone.
+    assume(not has_protected_subject(brand))
     for opener in ("Welcome to", "Thanks for signing up for"):
         assert not has_protected_subject(" ".join([opener, brand, *tail]))
 

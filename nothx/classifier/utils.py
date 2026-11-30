@@ -54,7 +54,7 @@ def matches_pattern(value: str, pattern: str) -> bool:
 def matches_safety_pattern(value: str, pattern: str) -> bool:
     """Match a ``never_unsub_domains``/``always_confirm_domains`` pattern.
 
-    Uses the rule matcher, so ``*.chase.com`` also covers ``chase.com``. The
+    Uses the rule matcher, so ``*.securebrand.example`` also covers ``securebrand.example``. The
     plain glob these lists used before is kept as a fallback, so a pattern never
     protects fewer domains than it did (``*.*``, ``bank?.com``).
     """

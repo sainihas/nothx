@@ -405,10 +405,10 @@ Relied on by: users writing patterns once. `nothx rule` patterns go through
 `unsubscriber._matches_domain_patterns`, `unsubscriber._is_protected_domain`,
 the CLI's stop list).
 
-Status: **FIXED.** Before the fix, `matches_pattern("chase.com", "*.chase.com")`
+Status: **FIXED.** Before the fix, `matches_pattern("securebrand.example", "*.securebrand.example")`
 was true (the base domain is included by design), but
-`fnmatch("chase.com", "*.chase.com")` was false, so with
-`never_unsub_domains = ["*.chase.com"]` mail from `alerts@chase.com` was not
+`fnmatch("securebrand.example", "*.securebrand.example")` was false, so with
+`never_unsub_domains = ["*.securebrand.example"]` mail from `alerts@securebrand.example` was not
 protected.
 
 Fix: every safety-list check uses `classifier.utils.matches_safety_pattern`,

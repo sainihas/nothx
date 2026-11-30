@@ -354,7 +354,7 @@ def test_inv16_learned_preferences_stay_in_range(
 
 def test_inv17_one_pattern_language_for_rules_and_safety_lists(isolated_state: Path) -> None:
     del isolated_state
-    domain, pattern = "chase.com", "*.chase.com"
+    domain, pattern = "securebrand.example", "*.securebrand.example"
     config = engine_config()
     config.safety.never_unsub_domains = [pattern]
     engine = ClassificationEngine(config)
@@ -401,9 +401,9 @@ def test_provider_junk_from_a_protected_sender_needs_failed_auth_to_block(
 ) -> None:
     del isolated_state
     config = engine_config()
-    config.safety.never_unsub_domains = ["*bank*", "*.chase.com"]
+    config.safety.never_unsub_domains = ["*bank*", "*.securebrand.example"]
     engine = ClassificationEngine(config)
-    for domain in ("alerts.examplebank.com", "chase.com", "news.example.com"):
+    for domain in ("alerts.mybank.example", "securebrand.example", "news.example.com"):
         sender = SenderStats(domain=domain, total_emails=4, **evidence, **auth)
         single = engine.classify(sender, persist=False)
         batch = engine.classify_batch([sender])[sender.classification_key]

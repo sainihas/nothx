@@ -2,8 +2,10 @@
 
 import csv
 import fnmatch
+import functools
 import hashlib
 import imaplib
+import importlib.util
 import json
 import logging
 import re
@@ -18,8 +20,6 @@ from typing import Any, cast
 
 import click
 import humanize
-import questionary
-from questionary import Style as QStyle
 from rich.columns import Columns
 from rich.markup import escape
 from rich.panel import Panel
@@ -87,32 +87,77 @@ logger = logging.getLogger(__name__)
 DORMANT_SENDER_DAYS = 365
 
 
-# Questionary style — orange1 highlight matching our logo color
-Q_STYLE = QStyle(
-    [
-        ("highlighted", "fg:#ffaf00"),
-        ("pointer", "fg:#ffaf00"),
-        ("selected", "fg:#ffaf00"),
-        ("qmark", "fg:#ffaf00"),
-        ("answer", "fg:#ffaf00"),
-    ]
-)
+def _lazy_module(name: str) -> Any:
+    """Import a module on first attribute access.
+
+    questionary pulls in prompt_toolkit (about 150 ms), which only
+    interactive prompts need; non-interactive commands never touch it.
+    """
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.find_spec(name)
+    if spec is None or spec.loader is None:
+        raise ModuleNotFoundError(name)
+    loader = importlib.util.LazyLoader(spec.loader)
+    spec.loader = loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+questionary = _lazy_module("questionary")
+
 Q_POINTER = "›"
-Q_COMMON: dict[str, Any] = {
-    "instruction": " ",
-    "style": Q_STYLE,
-    "pointer": Q_POINTER,
-    "qmark": "",
-}
+
+
+# Questionary style — orange1 highlight matching our logo color
+@functools.cache
+def _q_style() -> Any:
+    return questionary.Style(
+        [
+            ("highlighted", "fg:#ffaf00"),
+            ("pointer", "fg:#ffaf00"),
+            ("selected", "fg:#ffaf00"),
+            ("qmark", "fg:#ffaf00"),
+            ("answer", "fg:#ffaf00"),
+        ]
+    )
+
+
+def _q_common() -> dict[str, Any]:
+    return {
+        "instruction": " ",
+        "style": _q_style(),
+        "pointer": Q_POINTER,
+        "qmark": "",
+    }
+
 
 # Style for text/password prompts — label goes in qmark for column-0 alignment
-Q_INPUT_STYLE = QStyle(
-    [
-        ("qmark", "bold fg:#a0a0a0"),  # match header style
-        ("answer", "fg:#ffaf00"),
-        ("text", "fg:#ffaf00"),
-    ]
-)
+@functools.cache
+def _q_input_style() -> Any:
+    return questionary.Style(
+        [
+            ("qmark", "bold fg:#a0a0a0"),  # match header style
+            ("answer", "fg:#ffaf00"),
+            ("text", "fg:#ffaf00"),
+        ]
+    )
+
+
+def __getattr__(name: str) -> Any:
+    # Keep the former module constants importable without building them at import.
+    if name == "Q_STYLE":
+        return _q_style()
+    if name == "Q_INPUT_STYLE":
+        return _q_input_style()
+    if name == "Q_COMMON":
+        return _q_common()
+    if name == "QStyle":
+        return questionary.Style
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 # Vertical line prefix for indented content under section headers
 _L = "[muted]│[/muted]"
@@ -135,7 +180,7 @@ def _styled_select(choices: list, **kwargs) -> str | None:
         "",
         choices=choices,
         instruction=" ",
-        style=Q_STYLE,
+        style=_q_style(),
         qmark="",
         pointer=Q_POINTER,
         **kwargs,
@@ -1922,7 +1967,7 @@ def _add_outlook_account(config: Config, email: str) -> tuple[str, AccountConfig
         )
         console.print("Setup: https://github.com/sainihas/nothx#outlook--live--hotmail-oauth")
         client_id = questionary.text(
-            "", qmark="Microsoft application ID (one-time setup):", style=Q_INPUT_STYLE
+            "", qmark="Microsoft application ID (one-time setup):", style=_q_input_style()
         ).ask()
     if not client_id or not client_id.strip():
         console.print("[warning]Microsoft sign-in is not configured yet.[/warning]")
@@ -2031,7 +2076,7 @@ def _add_email_account(config: Config) -> tuple[str, AccountConfig] | None:
 
     # Email address with validation
     while True:
-        email = questionary.text("", qmark="Email address:", style=Q_INPUT_STYLE).ask()
+        email = questionary.text("", qmark="Email address:", style=_q_input_style()).ask()
         if not email:
             return None
         if _is_valid_email(email):
@@ -2049,7 +2094,7 @@ def _add_email_account(config: Config) -> tuple[str, AccountConfig] | None:
     else:
         console.print("\n[warning]Enter your email password or app password.[/warning]\n")
 
-    password = questionary.password("", qmark="App Password:", style=Q_INPUT_STYLE).ask()
+    password = questionary.password("", qmark="App Password:", style=_q_input_style()).ask()
     if not password:
         return None
 
@@ -2156,7 +2201,7 @@ def init(ctx):
             "",
             default="http://localhost:11434",
             qmark="Ollama URL:",
-            style=Q_INPUT_STYLE,
+            style=_q_input_style(),
         ).ask()
         config.ai.api_base = api_base
 
@@ -2198,7 +2243,7 @@ def init(ctx):
         api_key = questionary.text(
             "",
             qmark=f"{provider_info['name']} API key (leave empty to skip):",
-            style=Q_INPUT_STYLE,
+            style=_q_input_style(),
         ).ask()
 
         if api_key and api_key.strip():
@@ -3738,7 +3783,7 @@ def _review_scan_decisions(
             ]
             + [questionary.Choice("Finish review", value="finish")],
             default=bulk_choices[0].value if bulk_choices else "finish",
-            **Q_COMMON,
+            **_q_common(),
         ).ask()
         if group is None or group == "finish":
             return
@@ -3801,7 +3846,7 @@ def _review_scan_decisions(
                 f"{title} · {len(filtered):,} matches · page {page + 1}/{last_page + 1}",
                 choices=choices,
                 default="back",
-                **Q_COMMON,
+                **_q_common(),
             ).ask()
             if selected is None or selected == "finish":
                 return
@@ -3822,7 +3867,7 @@ def _review_scan_decisions(
                         )
                         for index, row in enumerate(stoppable)
                     ],
-                    style=Q_STYLE,
+                    style=_q_style(),
                 ).ask()
                 if picked:
                     stop(rows, [stoppable[index] for index in picked])
@@ -3831,7 +3876,7 @@ def _review_scan_decisions(
                 entered = questionary.text(
                     "Sender, account, list, or subject (empty clears search):",
                     default=query,
-                    style=Q_INPUT_STYLE,
+                    style=_q_input_style(),
                 ).ask()
                 if entered is not None:
                     query = entered.strip().casefold()
@@ -3888,7 +3933,7 @@ def _review_scan_decisions(
                 f"Action for {_subscription_label(sender)}?",
                 choices=action_choices,
                 default="unchanged",
-                **Q_COMMON,
+                **_q_common(),
             ).ask()
             if action is None:
                 return
@@ -4191,7 +4236,7 @@ def _pick_saved_reviews(rows: list[tuple[str, str]]) -> Iterator[str]:
             f"Saved decisions · {len(matches):,} matches · page {page + 1}/{last_page + 1}",
             choices=choices,
             default="finish",
-            **Q_COMMON,
+            **_q_common(),
         ).ask()
         if selected is None or selected == "finish":
             return
@@ -4202,7 +4247,7 @@ def _pick_saved_reviews(rows: list[tuple[str, str]]) -> Iterator[str]:
             entered = questionary.text(
                 "Sender, account, or list (empty clears search):",
                 default=query,
-                style=Q_INPUT_STYLE,
+                style=_q_input_style(),
             ).ask()
             if entered is not None:
                 query = entered.strip().casefold()
@@ -4317,7 +4362,7 @@ def review(show_all: bool, show_keep: bool, show_unsub: bool, apply_pending: boo
                 questionary.Choice("Finish review", value="finish"),
             ],
             default="finish",
-            **Q_COMMON,
+            **_q_common(),
         ).ask()
         if group == "legacy":
             manual_subscriptions = []
@@ -4385,7 +4430,7 @@ def review(show_all: bool, show_keep: bool, show_unsub: bool, apply_pending: boo
                 f"{subscription['account']} · {identity}",
                 choices=choices,
                 default="skip",
-                **Q_COMMON,
+                **_q_common(),
             ).ask()
             if choice is None or choice == "finish":
                 return
@@ -4467,7 +4512,7 @@ def review(show_all: bool, show_keep: bool, show_unsub: bool, apply_pending: boo
                 questionary.Choice("Finish review", value="finish"),
             ],
             default="skip",
-            **Q_COMMON,
+            **_q_common(),
         ).ask()
 
         if choice is None or choice == "finish":
@@ -5997,7 +6042,7 @@ def reset(keep_config: bool):
     console.print()
 
     # Require typing "reset" to confirm
-    confirm = questionary.text("", qmark='Type "reset" to confirm:', style=Q_INPUT_STYLE).ask()
+    confirm = questionary.text("", qmark='Type "reset" to confirm:', style=_q_input_style()).ask()
 
     if confirm != "reset":
         console.print("Cancelled.")

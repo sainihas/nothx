@@ -8,6 +8,7 @@ be written to this database.
 
 import atexit
 import email.utils
+import functools
 import hashlib
 import json
 import os
@@ -701,7 +702,7 @@ def _iso_timestamp(value: datetime | str | None = None) -> str:
     return _parse_timestamp(value).isoformat()
 
 
-def _normalize_identity(identity_kind: str, identity_value: str) -> str:
+def _normalize_identity_uncached(identity_kind: str, identity_value: str) -> str:
     kind = identity_kind.strip().lower()
     if kind not in ("list_id", "from"):
         raise ValueError("identity_kind must be 'list_id' or 'from'")
@@ -736,6 +737,17 @@ def _normalize_identity(identity_kind: str, identity_value: str) -> str:
     ):
         raise ValueError("Invalid From identity")
     return address
+
+
+_normalize_identity_cached = functools.lru_cache(maxsize=16384)(_normalize_identity_uncached)
+
+
+def _normalize_identity(identity_kind: str, identity_value: str) -> str:
+    # A pure function of two strings, applied to the same identities for every
+    # stored message; invalid identities still raise on every call.
+    if type(identity_kind) is str and type(identity_value) is str:
+        return _normalize_identity_cached(identity_kind, identity_value)
+    return _normalize_identity_uncached(identity_kind, identity_value)
 
 
 def _normalize_optional_address(value: str | None) -> str | None:

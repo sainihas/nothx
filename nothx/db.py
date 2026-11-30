@@ -6,12 +6,14 @@ this module.  In particular, raw unsubscribe URLs and message bodies must never
 be written to this database.
 """
 
+import atexit
 import email.utils
 import hashlib
 import json
 import os
 import re
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -47,6 +49,73 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+class _IdleConnections(threading.local):
+    """Idle connections for one database file, owned by one thread.
+
+    Opening a connection costs three PRAGMAs, and closing the last one makes
+    SQLite checkpoint and delete the WAL; a scan opens thousands. Each
+    ``get_db`` still gets its own connection with a fresh transaction, as
+    before. A connection is only reused after it committed or rolled back
+    cleanly, and only while the database path still names the same file.
+    """
+
+    def __init__(self) -> None:
+        self.key: tuple[str, int, int] | None = None
+        self.connections: list[sqlite3.Connection] = []
+
+
+_IDLE_LIMIT = 4
+_idle = _IdleConnections()
+
+
+def _file_key(db_path: Path | str) -> tuple[str, int, int] | None:
+    try:
+        stat = os.stat(db_path)
+    except OSError:
+        return None
+    return (os.fspath(db_path), stat.st_dev, stat.st_ino)
+
+
+def _discard_idle(idle: _IdleConnections) -> None:
+    connections, idle.connections, idle.key = idle.connections, [], None
+    for conn in connections:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+
+
+def _checkout_connection() -> tuple[sqlite3.Connection, Path | str]:
+    db_path = get_db_path()
+    idle = _idle
+    if idle.connections:
+        if idle.key is not None and idle.key == _file_key(db_path):
+            return idle.connections.pop(), db_path
+        _discard_idle(idle)
+    return get_connection(), db_path
+
+
+def _checkin_connection(conn: sqlite3.Connection, db_path: Path | str) -> None:
+    idle = _idle
+    key = _file_key(db_path)
+    if conn.in_transaction or key is None or len(idle.connections) >= _IDLE_LIMIT:
+        conn.close()
+        return
+    if idle.key != key:
+        _discard_idle(idle)
+        idle.key = key
+    idle.connections.append(conn)
+
+
+@atexit.register
+def _close_idle_connections() -> None:
+    """Close this thread's idle connections so SQLite checkpoints the WAL at exit.
+
+    Other threads' idle connections close with their thread-local storage.
+    """
+    _discard_idle(_idle)
+
+
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
     """Context manager for database connections."""
@@ -54,15 +123,21 @@ def get_db() -> Iterator[sqlite3.Connection]:
     if active is not None:
         yield active
         return
-    conn = get_connection()
+    conn, db_path = _checkout_connection()
+    reusable = False
     try:
         yield conn
         conn.commit()
+        reusable = True
     except Exception:
         conn.rollback()
+        reusable = True
         raise
     finally:
-        conn.close()
+        if reusable and type(conn) is sqlite3.Connection:
+            _checkin_connection(conn, db_path)
+        else:
+            conn.close()
 
 
 @contextmanager

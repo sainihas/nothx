@@ -7,6 +7,7 @@ present) so downstream policy can distinguish "authentication failed" from
 "we could not determine authentication".
 """
 
+import functools
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ _PROPERTY_RE = re.compile(
 _DKIM_TAG_RE = re.compile(r"(?:^|;)\s*([A-Za-z][A-Za-z0-9]*)\s*=\s*([^;]*)")
 
 
+@functools.lru_cache(maxsize=4096)
 def _normalize_domain(value: str | None) -> str | None:
     """Return a comparison-safe DNS domain, or None for invalid input."""
     if not value:

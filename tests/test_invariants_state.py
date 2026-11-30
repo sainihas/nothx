@@ -161,19 +161,61 @@ def test_inv30_config_round_trips(
     assert get_config_path().stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-30"))
-@pytest.mark.parametrize("variable", ["ANTHROPIC_API_KEY", "NOTHX_API_KEY"])
+@pytest.mark.parametrize(
+    ("variable", "provider"),
+    [
+        ("ANTHROPIC_API_KEY", "anthropic"),
+        ("NOTHX_API_KEY", "anthropic"),
+        ("OPENAI_API_KEY", "openai"),
+        ("GOOGLE_API_KEY", "gemini"),
+        ("GEMINI_API_KEY", "gemini"),
+    ],
+)
 def test_inv30_environment_secrets_are_never_written_to_disk(
-    isolated_state: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+    isolated_state: Path, monkeypatch: pytest.MonkeyPatch, variable: str, provider: str
 ) -> None:
     del isolated_state
-    Config().save()
+    initial = Config()
+    initial.ai.provider = provider
+    initial.save()
     secret = "sk-test-environment-only-0000"
     monkeypatch.setenv(variable, secret)
     config = Config.load()
     config.ai.enabled = False  # what `nothx config --ai off` does before saving
     config.save()
     assert secret not in get_config_path().read_text()
+    assert json.loads(get_config_path().read_text())["ai"]["api_key"] is None
+
+
+def test_inv30_file_key_stays_when_the_environment_overrides_it(
+    isolated_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del isolated_state
+    stored = Config()
+    stored.ai.api_key = "sk-test-file-0000"
+    stored.save()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-environment-only-0000")
+    config = Config.load()
+    assert config.ai.api_key == "sk-test-environment-only-0000"
+    config.operation_mode = "confirm"
+    config.save()
+    saved = json.loads(get_config_path().read_text())
+    assert saved["ai"]["api_key"] == "sk-test-file-0000"
+    assert saved["operation_mode"] == "confirm"
+
+
+def test_inv30_a_key_the_user_enters_is_saved_despite_the_environment(
+    isolated_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del isolated_state
+    Config().save()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-environment-only-0000")
+    config = Config.load()
+    config.ai.api_key = "sk-test-entered-0000"
+    config.save()
+    assert json.loads(get_config_path().read_text())["ai"]["api_key"] == "sk-test-entered-0000"
+    config.ai.api_key = None
+    config.save()
     assert json.loads(get_config_path().read_text())["ai"]["api_key"] is None
 
 

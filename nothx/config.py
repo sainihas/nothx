@@ -255,6 +255,10 @@ class Config:
     # local policy regardless of this value; retain it only so older config
     # files round-trip without a destructive migration.
     scan_bulk_without_unsubscribe: bool = False
+    # The API key supplied by the environment at load, and the key the file held
+    # then. Environment secrets stay in memory: save() writes the file's key back.
+    _env_api_key: str | None = field(default=None, init=False, compare=False, repr=False)
+    _file_api_key: str | None = field(default=None, init=False, compare=False, repr=False)
 
     def save(self) -> None:
         """Save configuration to disk with secure permissions."""
@@ -277,7 +281,7 @@ class Config:
         return {
             "accounts": {name: asdict(acc) for name, acc in self.accounts.items()},
             "default_account": self.default_account,
-            "ai": asdict(self.ai),
+            "ai": self._ai_dict_for_disk(),
             "operation_mode": self.operation_mode,
             "notifications": asdict(self.notifications),
             "thresholds": asdict(self.thresholds),
@@ -295,6 +299,12 @@ class Config:
             "mailbox_mutation_consent_version": self.mailbox_mutation_consent_version,
             "scan_bulk_without_unsubscribe": self.scan_bulk_without_unsubscribe,
         }
+
+    def _ai_dict_for_disk(self) -> dict:
+        data = asdict(self.ai)
+        if self._env_api_key is not None and self.ai.api_key == self._env_api_key:
+            data["api_key"] = self._file_api_key
+        return data
 
     @classmethod
     def load(cls) -> Config:
@@ -325,6 +335,8 @@ class Config:
         if "ai" in data:
             config.ai = AIConfig(**data["ai"])
 
+        config._file_api_key = config.ai.api_key
+
         # Check environment variables for secrets (override file config)
         # This allows secure deployment without storing secrets in config files
         env_api_key = os.environ.get("NOTHX_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
@@ -342,6 +354,9 @@ class Config:
             gemini_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY")
             if gemini_key:
                 config.ai.api_key = gemini_key
+
+        if config.ai.api_key != config._file_api_key:
+            config._env_api_key = config.ai.api_key
 
         config.operation_mode = data.get("operation_mode", "hands_off")
 

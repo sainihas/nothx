@@ -329,7 +329,6 @@ class IMAPConnection:
         self,
         days: int = 30,
         folder: str = "INBOX",
-        include_bulk: bool = False,
         *,
         mailbox_role: str = "inbox",
         since_uid: int | None = None,
@@ -340,11 +339,9 @@ class IMAPConnection:
         """
         Fetch every message header needed by local spam/subscription policy.
 
-        ``include_bulk`` is retained for API compatibility but no longer gates
-        admission: filtering before rules/authentication was the main source of
-        false negatives. Bodies are never fetched here.
+        Every header is admitted; filtering before rules/authentication was the
+        main source of false negatives. Bodies are never fetched here.
         """
-        del include_bulk
         if not self.conn:
             raise RuntimeError("Not connected")
 

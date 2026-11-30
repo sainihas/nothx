@@ -1,11 +1,11 @@
 """Classification policy invariants (docs/invariants.md, INV-11..17)."""
 
+import fnmatch
 import itertools
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -13,11 +13,12 @@ from nothx import db
 from nothx.classifier.engine import ClassificationEngine
 from nothx.classifier.heuristics import HeuristicScorer
 from nothx.classifier.learner import PreferenceLearner
-from nothx.classifier.utils import matches_pattern
-from nothx.config import Config, ScoringConfig, ThresholdConfig
+from nothx.classifier.utils import matches_pattern, matches_safety_pattern
+from nothx.config import Config, SafetyConfig, ScoringConfig, ThresholdConfig
 from nothx.models import Action, Classification, EmailType, SenderStats, UserAction
+from nothx.unsubscriber import _is_protected_domain, _matches_domain_patterns
 
-from .invariant_support import EXAMPLES, PROPERTY, doc, isolated_state
+from .invariant_support import EXAMPLES, PROPERTY, isolated_state
 
 __all__ = ["isolated_state"]
 
@@ -350,7 +351,6 @@ def test_inv16_learned_preferences_stay_in_range(
 # INV-17 -----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-17"))
 def test_inv17_one_pattern_language_for_rules_and_safety_lists(isolated_state: Path) -> None:
     del isolated_state
     domain, pattern = "chase.com", "*.chase.com"
@@ -358,3 +358,21 @@ def test_inv17_one_pattern_language_for_rules_and_safety_lists(isolated_state: P
     config.safety.never_unsub_domains = [pattern]
     engine = ClassificationEngine(config)
     assert engine._is_protected(domain) == matches_pattern(domain, pattern)
+    config.safety.never_unsub_domains = []
+    config.safety.always_confirm_domains = [pattern]
+    assert ClassificationEngine(config)._always_confirm(domain)
+    assert _matches_domain_patterns(domain, [pattern])
+    assert _is_protected_domain(domain, SafetyConfig(never_unsub_domains=[pattern]))
+
+
+SAFETY_PATTERN = st.text(st.sampled_from(list("abc.*?[]!-")), max_size=8)
+SAFETY_DOMAIN = st.text(st.sampled_from(list("abc.-")), min_size=1, max_size=10)
+
+
+@PROPERTY
+@given(SAFETY_DOMAIN, SAFETY_PATTERN)
+def test_inv17_safety_lists_only_widen_protection(domain: str, pattern: str) -> None:
+    if matches_pattern(domain, pattern) or fnmatch.fnmatch(domain, pattern):
+        assert matches_safety_pattern(domain, pattern)
+    else:
+        assert not matches_safety_pattern(domain, pattern)

@@ -1,7 +1,6 @@
 """Unsubscribe execution for nothx."""
 
 import email.utils
-import fnmatch
 import hashlib
 import logging
 import re
@@ -15,6 +14,7 @@ from email.mime.text import MIMEText
 
 from . import __version__, db, msauth
 from .authres import has_aligned_dkim_pass
+from .classifier.utils import matches_safety_pattern
 from .config import CURRENT_UNSUBSCRIBE_CONSENT_VERSION, AccountConfig, Config
 from .confirmation import confirmation_request, visible_text
 from .errors import RateLimiter
@@ -96,8 +96,7 @@ def _is_protected_domain(domain: str, safety_config) -> bool:
     """Check if a domain matches any protected pattern."""
     domain_lower = domain.lower()
     for pattern in safety_config.never_unsub_domains:
-        pattern_lower = pattern.lower()
-        if fnmatch.fnmatch(domain_lower, pattern_lower):
+        if matches_safety_pattern(domain_lower, pattern):
             return True
     return False
 
@@ -562,7 +561,7 @@ def _message_date_key(header: EmailHeader) -> float:
 
 def _matches_domain_patterns(domain: str, patterns: list[str]) -> bool:
     value = domain.casefold()
-    return any(fnmatch.fnmatch(value, pattern.casefold()) for pattern in patterns)
+    return any(matches_safety_pattern(value, pattern) for pattern in patterns)
 
 
 def _header_matches_patterns(header: EmailHeader, patterns: list[str]) -> bool:

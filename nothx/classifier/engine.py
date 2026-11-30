@@ -1,6 +1,5 @@
 """Classification engine that orchestrates all layers."""
 
-import fnmatch
 import logging
 import re
 from collections.abc import Callable
@@ -21,6 +20,7 @@ from .heuristics import (
 )
 from .patterns import PatternMatcher
 from .rules import RulesMatcher
+from .utils import matches_safety_pattern
 
 THOROUGH_AI_CONFIDENCE = 0.6
 SECURITY_SUBJECT_PATTERN = re.compile(
@@ -375,14 +375,14 @@ class ClassificationEngine:
     def _is_protected(self, domain: str) -> bool:
         value = domain.casefold()
         return any(
-            fnmatch.fnmatch(value, pattern.casefold())
+            matches_safety_pattern(value, pattern)
             for pattern in self.config.safety.never_unsub_domains
         )
 
     def _always_confirm(self, domain: str) -> bool:
         value = domain.casefold()
         return any(
-            fnmatch.fnmatch(value, pattern.casefold())
+            matches_safety_pattern(value, pattern)
             for pattern in self.config.safety.always_confirm_domains
         )
 

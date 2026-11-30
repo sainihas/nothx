@@ -1,7 +1,6 @@
 """Command-line interface for nothx."""
 
 import csv
-import fnmatch
 import hashlib
 import imaplib
 import json
@@ -44,6 +43,7 @@ from .classifier.heuristics import (
     has_promotional_subject,
     has_protected_subject,
 )
+from .classifier.utils import matches_safety_pattern
 from .config import (
     CLEANUP_LEVELS,
     CONSENT_REVOKED,
@@ -3660,10 +3660,7 @@ def _review_scan_decisions(
         protected = (
             sender.protected_subject_emails
             or "safety_policy" in {classification.source, classification.original_source}
-            or any(
-                fnmatch.fnmatch(sender.domain.casefold(), pattern.casefold())
-                for pattern in protected_domains
-            )
+            or any(matches_safety_pattern(sender.domain, pattern) for pattern in protected_domains)
         )
         if (
             sender.account_key in incomplete_accounts

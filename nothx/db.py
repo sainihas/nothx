@@ -923,41 +923,6 @@ def list_subscriptions(
         return [dict(row) for row in rows]
 
 
-def count_subscriptions(
-    *,
-    account: str | None = None,
-    policy_action: str | None = None,
-    outcome: str | None = None,
-) -> int:
-    """Count subscriptions matching the same filters as ``list_subscriptions``.
-
-    Callers that page through results need the true size of the set so a page
-    limit is never reported to the user as a total.
-    """
-    if policy_action not in (None, "keep", "unsub", "block", "review"):
-        raise ValueError("Invalid subscription policy action")
-    if outcome is not None and outcome not in _OPERATION_OUTCOMES:
-        raise ValueError("Invalid grouped outcome")
-    clauses: list[str] = []
-    params: list[Any] = []
-    if account is not None:
-        clauses.append("account = ?")
-        params.append(account.strip())
-    if policy_action is not None:
-        clauses.append("policy_action = ?")
-        params.append(policy_action)
-    if outcome is not None:
-        clauses.append("last_outcome = ?")
-        params.append(outcome)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    with get_db() as conn:
-        return int(
-            conn.execute(f"SELECT COUNT(*) AS count FROM subscriptions{where}", params).fetchone()[
-                "count"
-            ]
-        )
-
-
 # A BLOCK parked for missing consent took no external action, so re-driving it
 # is safe. Every other unapplied outcome (a claim that expired mid-execution,
 # a partial mailbox failure) may already have mutated the mailbox and must stay
@@ -1170,28 +1135,6 @@ def upsert_mailbox_state(
         ).fetchone()
         assert row is not None
         return dict(row)
-
-
-def advance_mailbox_cursor(
-    account: str,
-    mailbox: str,
-    mailbox_role: str,
-    uidvalidity: int,
-    last_uid: int,
-    *,
-    scan_complete: bool = False,
-    scanned_at: datetime | str | None = None,
-) -> dict[str, Any]:
-    """Convenience wrapper for monotonic cursor advancement."""
-    return upsert_mailbox_state(
-        account,
-        mailbox,
-        mailbox_role,
-        uidvalidity=uidvalidity,
-        last_uid=last_uid,
-        scan_complete=scan_complete,
-        scanned_at=scanned_at,
-    )
 
 
 def get_mailbox_state(account: str, mailbox: str) -> dict[str, Any] | None:

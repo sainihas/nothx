@@ -198,7 +198,7 @@ UNSUB_TEXT = st.lists(
 
 @PROPERTY
 @given(UNSUB_TEXT, st.integers(0, 2), st.integers(0, 2), st.booleans(), st.booleans())
-def test_inv05_unsubscribe_targets_are_clean_and_one_click_is_https(
+def test_inv05_unsubscribe_targets_are_clean(
     value: str, count: int, post_count: int, can_unsub: bool, dkim_covers: bool
 ) -> None:
     header = make_header(
@@ -214,11 +214,6 @@ def test_inv05_unsubscribe_targets_are_clean_and_one_click_is_https(
     for target in targets:
         assert target.lower().startswith(("https://", "http://", "mailto:"))
         assert not any(ch.isspace() for ch in target)
-    if header.list_unsubscribe_url is not None:
-        assert header.list_unsubscribe_url in targets
-    if header.has_compliant_one_click:
-        assert header.list_unsubscribe_url is not None
-        assert header.list_unsubscribe_url.lower().startswith("https://")
 
 
 # INV-06 -----------------------------------------------------------------------

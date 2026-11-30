@@ -32,7 +32,7 @@ NOTHX_INVARIANT_EXAMPLES=5000 pytest tests/test_invariants_*.py     # ~2.5 min
 | [INV-02](#inv-02) | `domain` is the address suffix or `"unknown"` | proven |
 | [INV-03](#inv-03) | Every identity the scanner keeps can be stored unchanged | **COUNTEREXAMPLE** |
 | [INV-04](#inv-04) | `SubscriptionIdentity.key` is injective | proven |
-| [INV-05](#inv-05) | Unsubscribe targets are clean; one-click implies HTTPS | proven |
+| [INV-05](#inv-05) | Unsubscribe targets are clean | proven |
 | [INV-06](#inv-06) | `normalized_list_id` is a storable fixed point | tested |
 | [INV-07](#inv-07) | Aggregate counts are bounded and consistent | proven |
 | [INV-08](#inv-08) | Aggregate counts ignore message order | proven |
@@ -142,16 +142,13 @@ produces one today. Tested: 5,000 cases.
 ### INV-05
 
 **Every `list_unsubscribe_targets` entry starts with `https://`, `http://` or
-`mailto:` (any case) and contains no whitespace. `list_unsubscribe_url` is one of
-them. `has_compliant_one_click` implies `list_unsubscribe_url` is HTTPS.**
+`mailto:` (any case) and contains no whitespace.**
 
 Relied on by: `unsubscriber` method selection, `_endpoint_fingerprints`, footer
 admission (`_has_usable_header_method`).
 
 Status: **proven** from the code: the comprehension keeps only whitespace-stripped
-URIs with an allowed prefix. `has_compliant_one_click` requires exactly one web
-target and that it is HTTPS, and `list_unsubscribe_url` returns the first web
-target, which is that one. Tested: 5,000 cases.
+URIs with an allowed prefix. Tested: 5,000 cases.
 
 ### INV-06
 

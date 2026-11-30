@@ -310,8 +310,8 @@ def test_inv16_learned_preferences_stay_in_range(
     isolated_state: Path, actions: list[UserAction]
 ) -> None:
     del isolated_state
-    for feature in [p.feature for p in db.get_all_preferences()]:
-        db.delete_user_preference(feature)
+    with db.get_db() as conn:
+        conn.execute("DELETE FROM user_preferences")
     learner = PreferenceLearner()
     for action in actions:
         learner.update_from_action(action)

@@ -2016,8 +2016,11 @@ def _add_outlook_account(config: Config, email: str) -> tuple[str, AccountConfig
             msauth.save_token(email, token, client_id)
     except (OAuthError, OSError, ValueError) as error:
         console.print(f"[error]Microsoft sign-in failed: {escape(str(error))}[/error]")
+        hint = msauth.setup_hint(error) if isinstance(error, OAuthError) else None
         console.print(
-            "[muted]Use a personal Outlook/Live/Hotmail account. The app registration "
+            f"[warning]{escape(hint)}[/warning]"
+            if hint
+            else "[muted]Use a personal Outlook/Live/Hotmail account. The app registration "
             "must allow personal accounts and public-client flows.[/muted]"
         )
         return None

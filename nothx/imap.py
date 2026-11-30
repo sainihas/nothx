@@ -7,6 +7,7 @@ import logging
 import re
 import shlex
 import socket
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -130,6 +131,37 @@ OUTLOOK_OAUTH_IMAP_SERVER = "outlook.office365.com"
 # its Junk folder as plain "Junk", so without this every iCloud block failed "no unambiguous Junk mailbox".
 PROVIDER_JUNK_MAILBOX = {"icloud": "Junk"}
 IMAP_TIMEOUT = 60
+OUTLOOK_SESSION_ATTEMPTS = 5
+OUTLOOK_SESSION_RETRY_DELAY = 1.0
+_OUTLOOK_UNCONNECTED_SESSION = "user is authenticated but not connected"
+
+
+def _is_unconnected_outlook_session(error: BaseException) -> bool:
+    return _OUTLOOK_UNCONNECTED_SESSION in str(error).casefold()
+
+
+def _is_auth_failure(error: BaseException) -> bool:
+    text = str(error).casefold()
+    return any(marker in text for marker in ("authenticat", "login", "not connected"))
+
+
+def _xoauth2_responder(email_address: str, access_token: str) -> Callable[[bytes], bytes]:
+    """Answer the first XOAUTH2 continuation with credentials, later ones with nothing.
+
+    A server that rejects the token may send a second continuation carrying an error
+    challenge. RFC 7628 requires an empty reply so the server can finish with its own
+    NO; resending the credentials would replace that reply with a protocol error.
+    """
+    sent = False
+
+    def respond(_challenge: bytes) -> bytes:
+        nonlocal sent
+        if sent:
+            return b""
+        sent = True
+        return msauth.build_xoauth2_bytes(email_address, access_token)
+
+    return respond
 
 
 class IMAPConnection:
@@ -166,47 +198,12 @@ class IMAPConnection:
             ),
         )
         def _connect():
-            self.conn = imaplib.IMAP4_SSL(self.server, timeout=IMAP_TIMEOUT)
             if self.account.uses_oauth:
-                if self.account.provider != "outlook" or not self.account.client_id:
-                    raise OAuthError(
-                        code=ErrorCode.OAUTH_TOKEN_MISSING,
-                        message="OAuth account is missing a Microsoft client ID",
-                    )
-                token = msauth.get_access_token(self.account.email, self.account.client_id)
-                try:
-                    self.conn.authenticate(
-                        "XOAUTH2",
-                        lambda _challenge: msauth.build_xoauth2_bytes(self.account.email, token),
-                    )
-                except imaplib.IMAP4.error:
-                    # A stale/revoked access token gets one forced refresh on a
-                    # new TLS connection. Never reuse the failed socket.
-                    try:
-                        self.conn.logout()
-                    except Exception:
-                        pass
-                    token = msauth.get_access_token(
-                        self.account.email, self.account.client_id, force_refresh=True
-                    )
-                    self.conn = imaplib.IMAP4_SSL(self.server, timeout=IMAP_TIMEOUT)
-                    self.conn.authenticate(
-                        "XOAUTH2",
-                        lambda _challenge: msauth.build_xoauth2_bytes(self.account.email, token),
-                    )
+                self._connect_outlook_oauth()
             else:
+                self.conn = imaplib.IMAP4_SSL(self.server, timeout=IMAP_TIMEOUT)
                 self.conn.login(self.account.email, self.account.password)
-
-            # imaplib caches pre-login capabilities; Gmail's MOVE/UIDPLUS appear after login.
-            status, capability_data = self.conn.capability()
-            if status not in ("OK", b"OK"):
-                raise imaplib.IMAP4.error("Post-authentication CAPABILITY failed")
-            self.conn.capabilities = tuple(
-                token.upper()
-                for part in capability_data
-                if isinstance(part, bytes)
-                for token in part.decode("ascii", errors="replace").split()
-            )
+                self._load_post_auth_capabilities()
 
         try:
             _connect()
@@ -224,8 +221,7 @@ class IMAPConnection:
                 cause=e,
             ) from e
         except imaplib.IMAP4.error as e:
-            error_str = str(e).lower()
-            if "authentication" in error_str or "login" in error_str:
+            if _is_auth_failure(e):
                 raise IMAPError(
                     code=ErrorCode.IMAP_AUTH_FAILED,
                     message=f"Authentication failed for {self.account.email}",
@@ -252,6 +248,67 @@ class IMAPConnection:
                 details={"server": self.server, "error_type": type(e).__name__},
                 cause=e,
             ) from e
+
+    def _load_post_auth_capabilities(self) -> None:
+        # imaplib caches pre-login capabilities; Gmail's MOVE/UIDPLUS appear after login.
+        assert self.conn is not None
+        status, capability_data = self.conn.capability()
+        if status not in ("OK", b"OK"):
+            raise imaplib.IMAP4.error("Post-authentication CAPABILITY failed")
+        self.conn.capabilities = tuple(
+            token.upper()
+            for part in capability_data
+            if isinstance(part, bytes)
+            for token in part.decode("ascii", errors="replace").split()
+        )
+
+    def _connect_outlook_oauth(self) -> None:
+        """Open an authenticated Outlook session with XOAUTH2.
+
+        Outlook.com intermittently answers a valid token with "User is authenticated
+        but not connected", either to AUTHENTICATE or to the first command after it.
+        That is a server-side routing fault, so it gets a fresh connection with the
+        same token. Any other rejection gets one forced token refresh.
+        """
+        if self.account.provider != "outlook" or not self.account.client_id:
+            raise OAuthError(
+                code=ErrorCode.OAUTH_TOKEN_MISSING,
+                message="OAuth account is missing a Microsoft client ID",
+            )
+        refreshed = False
+        force_refresh = False
+        last_error: imaplib.IMAP4.error | None = None
+        for attempt in range(1, OUTLOOK_SESSION_ATTEMPTS + 1):
+            token = msauth.get_access_token(
+                self.account.email, self.account.client_id, force_refresh=force_refresh
+            )
+            force_refresh = False
+            self.conn = imaplib.IMAP4_SSL(self.server, timeout=IMAP_TIMEOUT)
+            try:
+                self.conn.authenticate("XOAUTH2", _xoauth2_responder(self.account.email, token))
+                self._load_post_auth_capabilities()
+                return
+            except imaplib.IMAP4.abort:
+                raise
+            except imaplib.IMAP4.error as error:
+                # Never reuse a socket whose authentication failed.
+                self.disconnect()
+                last_error = error
+                if _is_unconnected_outlook_session(error):
+                    logger.warning(
+                        "Outlook IMAP session was not connected (attempt %d of %d)",
+                        attempt,
+                        OUTLOOK_SESSION_ATTEMPTS,
+                    )
+                    if attempt < OUTLOOK_SESSION_ATTEMPTS:
+                        time.sleep(OUTLOOK_SESSION_RETRY_DELAY * attempt)
+                    continue
+                if refreshed:
+                    raise
+                refreshed = True
+                force_refresh = True
+        assert last_error is not None
+        raise last_error
 
     def disconnect(self) -> None:
         """Disconnect from the IMAP server."""
@@ -1020,8 +1077,7 @@ def test_account(account: AccountConfig) -> tuple[bool, str]:
     except IMAPError as e:
         return False, str(e)
     except imaplib.IMAP4.error as e:
-        error_str = str(e).lower()
-        if "authentication" in error_str or "login" in error_str:
+        if _is_auth_failure(e):
             return False, f"Authentication failed: {e}"
         return False, f"IMAP error: {e}"
     except TimeoutError:

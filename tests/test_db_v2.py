@@ -111,11 +111,15 @@ class TestAuthoritativeSchema:
 
 class TestMailboxAndMessages:
     def test_cursor_is_monotonic_and_resets_on_uidvalidity_change(self, state_db):
-        db.advance_mailbox_cursor("me@example.com", "INBOX", "inbox", 10, 100)
-        state = db.advance_mailbox_cursor("me@example.com", "INBOX", "inbox", 10, 90)
+        db.upsert_mailbox_state("me@example.com", "INBOX", "inbox", uidvalidity=10, last_uid=100)
+        state = db.upsert_mailbox_state(
+            "me@example.com", "INBOX", "inbox", uidvalidity=10, last_uid=90
+        )
         assert state["last_uid"] == 100
 
-        state = db.advance_mailbox_cursor("me@example.com", "INBOX", "inbox", 11, 3)
+        state = db.upsert_mailbox_state(
+            "me@example.com", "INBOX", "inbox", uidvalidity=11, last_uid=3
+        )
         assert state["uidvalidity"] == 11
         assert state["last_uid"] == 3
 
@@ -730,12 +734,12 @@ class TestGroupedOperations:
         )
         assert db.list_operations_due_for_verification() == []
 
-        db.advance_mailbox_cursor(
+        db.upsert_mailbox_state(
             "me@example.com",
             "INBOX",
             "inbox",
-            42,
-            100,
+            uidvalidity=42,
+            last_uid=100,
             scan_complete=True,
             scanned_at=grace + timedelta(minutes=1),
         )
@@ -1103,12 +1107,10 @@ class TestConsentParkedBlocks:
 
         assert db.count_consent_parked_blocks() == 0
 
-    def test_count_subscriptions_matches_list(self, state_db):
+    def test_list_subscriptions_honours_limit(self, state_db):
         for index in range(3):
             self._parked(identity=f"bulk{index}.example.com")
 
-        assert db.count_subscriptions(outcome="needs_user") == 3
-        assert db.count_subscriptions(policy_action="block") == 3
         assert len(db.list_subscriptions(outcome="needs_user", limit=2)) == 2
 
 

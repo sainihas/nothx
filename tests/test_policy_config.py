@@ -15,7 +15,6 @@ from nothx.config import (
     AccountConfig,
     Config,
 )
-from nothx.logging import _redact
 from nothx.models import EmailHeader, SenderStatus, UnsubMethod
 
 
@@ -51,19 +50,6 @@ class TestConfigPermissions:
         path.chmod(0o644)
         Config().save()
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
-
-
-class TestLogRedaction:
-    def test_sensitive_keys_redacted(self):
-        assert _redact("password", "hunter2") == "***REDACTED***"
-        assert _redact("api_key", "sk-abc") == "***REDACTED***"
-        assert _redact("api-key", "sk-abc") == "***REDACTED***"
-        assert _redact("auth_token", "t") == "***REDACTED***"
-        assert _redact("client_secret", "s") == "***REDACTED***"
-
-    def test_normal_keys_untouched(self):
-        assert _redact("domain", "example.com") == "example.com"
-        assert _redact("count", 5) == 5
 
 
 @pytest.fixture

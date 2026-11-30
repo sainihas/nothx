@@ -9,7 +9,7 @@ from unittest.mock import patch
 import pytest
 
 from nothx import db, unsubscriber
-from nothx.config import CONSENT_REVOKED, AccountConfig, Config
+from nothx.config import CONSENT_REVOKED, CURRENT_UNSUBSCRIBE_CONSENT_VERSION, AccountConfig, Config
 from nothx.models import EmailHeader, UnsubMethod, UnsubscribeOutcome
 from nothx.safefetch import FetchResponse, SSRFBlockedError
 from nothx.unsubscriber import (
@@ -61,7 +61,7 @@ def fake_fetch(status: int = 200, body: str = "", url: str = "https://shop.com/u
 
 
 def consented_config() -> Config:
-    return Config(unsubscribe_consent_version=unsubscriber.AUTOMATION_CONSENT_VERSION)
+    return Config(unsubscribe_consent_version=CURRENT_UNSUBSCRIBE_CONSENT_VERSION)
 
 
 class TestOneClickDetection:

@@ -24,6 +24,7 @@ from nothx.models import (
 )
 from nothx.provider_signals import parse_provider_signals
 from nothx.scanner import _stats_for_emails
+from nothx.unsubscriber import _strict_one_click_target
 
 FIXTURES = Path(__file__).parent / "fixtures" / "headers"
 
@@ -58,7 +59,7 @@ def test_authenticated_raw_subscription_has_strict_one_click_evidence():
     assert header.authentication.dkim is AuthResult.PASS
     assert header.authentication.dmarc is AuthResult.PASS
     assert header.dkim_covers_unsubscribe is True
-    assert header.has_compliant_one_click is True
+    assert _strict_one_click_target(header) is not None
 
 
 def test_forwarded_broken_authentication_is_not_a_strong_failure():
@@ -197,7 +198,7 @@ def test_malformed_duplicate_unsubscribe_headers_cannot_be_one_click():
     assert header.subscription_identity.kind == "from"
     assert header.list_unsubscribe_count == 2
     assert header.list_unsubscribe_post_count == 2
-    assert header.has_compliant_one_click is False
+    assert _strict_one_click_target(header) is None
 
 
 def test_account_and_list_id_are_both_part_of_identity():

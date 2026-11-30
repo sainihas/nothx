@@ -323,6 +323,7 @@ unsubscribe email.
 - Ensure IMAP is enabled in your email settings
 - For Gmail: Check that 2FA is enabled (required for App Passwords)
 - For Outlook/Live/Hotmail: use Microsoft sign-in, enable IMAP in Outlook web, and retry `nothx test`. Re-add the account only when OAuth consent needs renewal; app passwords do not work
+- Outlook.com sometimes answers a valid sign-in with "User is authenticated but not connected". nothx retries that on a new connection; if `nothx test` still reports it, run it again later
 - Run `nothx test` to diagnose
 </details>
 

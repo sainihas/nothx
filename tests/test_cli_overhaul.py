@@ -991,12 +991,12 @@ def test_second_post_grace_delivery_waits_for_classification_and_approval(
         requested_at=now - timedelta(hours=72),
         grace_until=grace,
     )
-    db.advance_mailbox_cursor(
+    db.upsert_mailbox_state(
         "user@example.com",
         "INBOX",
         "inbox",
-        44,
-        80,
+        uidvalidity=44,
+        last_uid=80,
         scan_complete=True,
         scanned_at=now,
     )

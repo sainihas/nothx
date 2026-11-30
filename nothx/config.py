@@ -26,6 +26,18 @@ CONSENT_REVOKED = -1
 def get_config_dir() -> Path:
     """Get the nothx config directory (owner-only permissions)."""
     config_dir = Path.home() / ".nothx"
+    try:
+        existing = os.stat(config_dir)
+    except OSError:
+        existing = None
+    if (
+        existing is not None
+        and stat.S_ISDIR(existing.st_mode)
+        and stat.S_IMODE(existing.st_mode) == stat.S_IRWXU
+    ):
+        # Already a private directory: mkdir and chmod below would be no-ops,
+        # and every database access calls this.
+        return config_dir
     config_dir.mkdir(parents=True, exist_ok=True)
     # Restrict to owner: the dir holds credentials and the SQLite database.
     try:
@@ -411,11 +423,6 @@ class Config:
     def permits_unsubscribe(self) -> bool:
         """Outbound unsubscribe contact is permitted unless explicitly revoked."""
         return self.unsubscribe_consent_version != CONSENT_REVOKED
-
-    @property
-    def permits_automatic_unsubscribe(self) -> bool:
-        """Compatibility alias for the unsubscribe-contact consent."""
-        return self.permits_unsubscribe
 
     @property
     def permits_mailbox_mutation(self) -> bool:

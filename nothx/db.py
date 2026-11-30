@@ -6,13 +6,17 @@ this module.  In particular, raw unsubscribe URLs and message bodies must never
 be written to this database.
 """
 
+import atexit
 import email.utils
+import functools
 import hashlib
 import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterator
+import threading
+import weakref
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -39,7 +43,7 @@ def get_connection() -> sqlite3.Connection:
     account scans coexist without silently losing writes.
     """
     db_path = get_db_path()
-    conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1_000)
+    conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1_000, factory=_PoolConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
@@ -47,22 +51,214 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+class _PoolConnection(sqlite3.Connection):
+    """A connection that lets the idle pool prove it is clean before reuse.
+
+    It remembers the cursors it hands out so check-in can close them; an
+    unfinished ``SELECT`` would otherwise keep its read snapshot alive on the
+    next borrower. Calls that install per-connection state check-in cannot see
+    or undo mark the connection as not reusable.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.pool_cursors: weakref.WeakSet[sqlite3.Cursor] = weakref.WeakSet()
+        self.pool_tainted = False
+
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        cursor = super().cursor(*args, **kwargs)
+        self.pool_cursors.add(cursor)
+        return cursor
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self.cursor().execute(*args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> Any:
+        return self.cursor().executemany(*args, **kwargs)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> Any:
+        return self.cursor().executescript(*args, **kwargs)
+
+
+def _tainting(name: str) -> Any:
+    original = getattr(sqlite3.Connection, name)
+
+    def method(self: _PoolConnection, *args: Any, **kwargs: Any) -> Any:
+        self.pool_tainted = True
+        return original(self, *args, **kwargs)
+
+    method.__name__ = name
+    return method
+
+
+for _name in (
+    "create_function",
+    "create_aggregate",
+    "create_window_function",
+    "create_collation",
+    "set_authorizer",
+    "set_progress_handler",
+    "set_trace_callback",
+    "enable_load_extension",
+    "load_extension",
+    "setlimit",
+    "setconfig",
+):
+    if hasattr(sqlite3.Connection, _name):
+        setattr(_PoolConnection, _name, _tainting(_name))
+
+
+# Connection state get_connection establishes: temp objects, attached
+# databases, then the connection-local PRAGMAs a borrower could change.
+_CLEAN_STATE_SQL = """
+SELECT (SELECT count(*) FROM temp.sqlite_master),
+       (SELECT count(*) FROM pragma_database_list WHERE name NOT IN ('main', 'temp')),
+       (SELECT foreign_keys FROM pragma_foreign_keys),
+       (SELECT timeout FROM pragma_busy_timeout),
+       (SELECT query_only FROM pragma_query_only),
+       (SELECT recursive_triggers FROM pragma_recursive_triggers)
+"""
+_CLEAN_STATE = (0, 0, 1, BUSY_TIMEOUT_MS, 0, 0)
+# Python 3.12 added Connection.autocommit; this is its default.
+_LEGACY_TRANSACTION_CONTROL = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", -1)
+
+
+def _reset_for_reuse(conn: _PoolConnection) -> bool:
+    """Return the connection to the state get_connection created, or report it can't be."""
+    for cursor in list(conn.pool_cursors):
+        cursor.close()
+    conn.pool_cursors.clear()
+    if (
+        conn.pool_tainted
+        or conn.in_transaction
+        or conn.isolation_level != ""
+        or getattr(conn, "autocommit", _LEGACY_TRANSACTION_CONTROL) != _LEGACY_TRANSACTION_CONTROL
+    ):
+        return False
+    conn.row_factory = sqlite3.Row
+    conn.text_factory = str
+    cursor = sqlite3.Connection.execute(conn, _CLEAN_STATE_SQL)
+    try:
+        state = cursor.fetchone()
+    finally:
+        cursor.close()
+    return tuple(state) == _CLEAN_STATE
+
+
+class _ConnectionList(list[sqlite3.Connection]):
+    def __del__(self) -> None:
+        # A thread's idle connections are dropped with its thread-local state.
+        for conn in self:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
+
+class _IdleConnections(threading.local):
+    """Idle connections for one database file, owned by one thread.
+
+    Opening a connection costs three PRAGMAs, and closing the last one makes
+    SQLite checkpoint and delete the WAL; a scan opens thousands. Each
+    ``get_db`` still gets its own connection with a fresh transaction, as
+    before. A connection is only reused after it committed or rolled back
+    cleanly, its cursors are closed and its state matches a fresh one, and
+    only while the database path still names the same file.
+    """
+
+    def __init__(self) -> None:
+        self.key: tuple[str, int, int] | None = None
+        self.connections = _ConnectionList()
+
+
+_IDLE_LIMIT = 4
+_idle = _IdleConnections()
+
+
+def _file_key(db_path: Path | str) -> tuple[str, int, int] | None:
+    try:
+        stat = os.stat(db_path)
+    except OSError:
+        return None
+    return (os.fspath(db_path), stat.st_dev, stat.st_ino)
+
+
+def _discard_idle(idle: _IdleConnections) -> None:
+    connections, idle.connections, idle.key = idle.connections, _ConnectionList(), None
+    for conn in connections:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+    connections.clear()
+
+
+def _checkout_connection() -> tuple[sqlite3.Connection, Path | str]:
+    db_path = get_db_path()
+    idle = _idle
+    if idle.connections:
+        if idle.key is not None and idle.key == _file_key(db_path):
+            return idle.connections.pop(), db_path
+        _discard_idle(idle)
+    return get_connection(), db_path
+
+
+def _checkin_connection(conn: _PoolConnection, db_path: Path | str) -> None:
+    idle = _idle
+    try:
+        clean = _reset_for_reuse(conn)
+    except sqlite3.Error:
+        clean = False
+    key = _file_key(db_path) if clean else None
+    if key is None or len(idle.connections) >= _IDLE_LIMIT:
+        conn.close()
+        return
+    if idle.key != key:
+        _discard_idle(idle)
+        idle.key = key
+    idle.connections.append(conn)
+
+
+@atexit.register
+def _close_idle_connections() -> None:
+    """Close this thread's idle connections so SQLite checkpoints the WAL at exit.
+
+    Other threads' idle connections close when their thread ends.
+    """
+    _discard_idle(_idle)
+
+
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
-    """Context manager for database connections."""
+    """Context manager for database connections.
+
+    Commits on success and rolls back on error. The connection may come from
+    and return to a per-thread idle pool, so nothing obtained from it may
+    outlive the ``with`` block: fetch every row inside it, because its cursors
+    are closed on exit. Changes to connection settings (factories, PRAGMAs,
+    temp tables, attached databases, registered functions) never leak to the
+    next borrower: factories are reset, and a connection whose other state
+    differs from a fresh one is closed instead of reused.
+    """
     active = _metadata_connection.get()
     if active is not None:
         yield active
         return
-    conn = get_connection()
+    conn, db_path = _checkout_connection()
+    reusable = False
     try:
         yield conn
         conn.commit()
+        reusable = True
     except Exception:
         conn.rollback()
+        reusable = True
         raise
     finally:
-        conn.close()
+        if reusable and type(conn) is _PoolConnection:
+            _checkin_connection(conn, db_path)
+        else:
+            conn.close()
 
 
 @contextmanager
@@ -626,7 +822,7 @@ def _iso_timestamp(value: datetime | str | None = None) -> str:
     return _parse_timestamp(value).isoformat()
 
 
-def _normalize_identity(identity_kind: str, identity_value: str) -> str:
+def _normalize_identity_uncached(identity_kind: str, identity_value: str) -> str:
     kind = identity_kind.strip().lower()
     if kind not in ("list_id", "from"):
         raise ValueError("identity_kind must be 'list_id' or 'from'")
@@ -661,6 +857,17 @@ def _normalize_identity(identity_kind: str, identity_value: str) -> str:
     ):
         raise ValueError("Invalid From identity")
     return address
+
+
+_normalize_identity_cached = functools.lru_cache(maxsize=16384)(_normalize_identity_uncached)
+
+
+def _normalize_identity(identity_kind: str, identity_value: str) -> str:
+    # A pure function of two strings, applied to the same identities for every
+    # stored message; invalid identities still raise on every call.
+    if type(identity_kind) is str and type(identity_value) is str:
+        return _normalize_identity_cached(identity_kind, identity_value)
+    return _normalize_identity_uncached(identity_kind, identity_value)
 
 
 def _normalize_optional_address(value: str | None) -> str | None:
@@ -923,41 +1130,6 @@ def list_subscriptions(
         return [dict(row) for row in rows]
 
 
-def count_subscriptions(
-    *,
-    account: str | None = None,
-    policy_action: str | None = None,
-    outcome: str | None = None,
-) -> int:
-    """Count subscriptions matching the same filters as ``list_subscriptions``.
-
-    Callers that page through results need the true size of the set so a page
-    limit is never reported to the user as a total.
-    """
-    if policy_action not in (None, "keep", "unsub", "block", "review"):
-        raise ValueError("Invalid subscription policy action")
-    if outcome is not None and outcome not in _OPERATION_OUTCOMES:
-        raise ValueError("Invalid grouped outcome")
-    clauses: list[str] = []
-    params: list[Any] = []
-    if account is not None:
-        clauses.append("account = ?")
-        params.append(account.strip())
-    if policy_action is not None:
-        clauses.append("policy_action = ?")
-        params.append(policy_action)
-    if outcome is not None:
-        clauses.append("last_outcome = ?")
-        params.append(outcome)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    with get_db() as conn:
-        return int(
-            conn.execute(f"SELECT COUNT(*) AS count FROM subscriptions{where}", params).fetchone()[
-                "count"
-            ]
-        )
-
-
 # A BLOCK parked for missing consent took no external action, so re-driving it
 # is safe. Every other unapplied outcome (a claim that expired mid-execution,
 # a partial mailbox failure) may already have mutated the mailbox and must stay
@@ -1174,28 +1346,6 @@ def upsert_mailbox_state(
         return dict(row)
 
 
-def advance_mailbox_cursor(
-    account: str,
-    mailbox: str,
-    mailbox_role: str,
-    uidvalidity: int,
-    last_uid: int,
-    *,
-    scan_complete: bool = False,
-    scanned_at: datetime | str | None = None,
-) -> dict[str, Any]:
-    """Convenience wrapper for monotonic cursor advancement."""
-    return upsert_mailbox_state(
-        account,
-        mailbox,
-        mailbox_role,
-        uidvalidity=uidvalidity,
-        last_uid=last_uid,
-        scan_complete=scan_complete,
-        scanned_at=scanned_at,
-    )
-
-
 def get_mailbox_state(account: str, mailbox: str) -> dict[str, Any] | None:
     with get_db() as conn:
         return _dict_row(
@@ -1204,28 +1354,6 @@ def get_mailbox_state(account: str, mailbox: str) -> dict[str, Any] | None:
                 (account.strip(), mailbox),
             ).fetchone()
         )
-
-
-def list_mailbox_states(
-    *, account: str | None = None, mailbox_role: str | None = None
-) -> list[dict[str, Any]]:
-    if mailbox_role not in (None, "inbox", "junk", "custom"):
-        raise ValueError("Invalid mailbox role")
-    clauses: list[str] = []
-    params: list[Any] = []
-    if account is not None:
-        clauses.append("account = ?")
-        params.append(account.strip())
-    if mailbox_role is not None:
-        clauses.append("mailbox_role = ?")
-        params.append(mailbox_role)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    with get_db() as conn:
-        rows = conn.execute(
-            f"SELECT * FROM mailbox_state{where} ORDER BY account, mailbox_role, mailbox",
-            params,
-        ).fetchall()
-        return [dict(row) for row in rows]
 
 
 def upsert_message_ref(
@@ -1354,37 +1482,6 @@ def upsert_message_ref(
         return result
 
 
-def get_message_ref(
-    message_ref_id: int | None = None,
-    *,
-    account: str | None = None,
-    mailbox: str | None = None,
-    uidvalidity: int | None = None,
-    uid: int | None = None,
-) -> dict[str, Any] | None:
-    """Get a message reference by ID or complete IMAP UID identity."""
-    with get_db() as conn:
-        if message_ref_id is not None:
-            if any(value is not None for value in (account, mailbox, uidvalidity, uid)):
-                raise ValueError("Use either message_ref_id or the complete UID identity")
-            return _dict_row(
-                conn.execute(
-                    "SELECT * FROM message_refs WHERE id = ?", (message_ref_id,)
-                ).fetchone()
-            )
-        if None in (account, mailbox, uidvalidity, uid):
-            raise ValueError("account, mailbox, uidvalidity, and uid are required")
-        return _dict_row(
-            conn.execute(
-                """
-                SELECT * FROM message_refs
-                WHERE account = ? AND mailbox = ? AND uidvalidity = ? AND uid = ?
-                """,
-                (account, mailbox, uidvalidity, uid),
-            ).fetchone()
-        )
-
-
 def list_message_refs(
     *,
     subscription_id: int | None = None,
@@ -1424,6 +1521,36 @@ def list_message_refs(
             params,
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+def list_message_refs_by_subscription(
+    subscription_ids: "Iterable[int]", *, limit: int = 500
+) -> dict[int, list[dict[str, Any]]]:
+    """``list_message_refs(subscription_id=...)`` for many subscriptions in one pass.
+
+    Each list holds exactly what the single-subscription call returns: the
+    same order and at most ``limit`` rows per subscription.
+    """
+    ids = sorted(set(subscription_ids))
+    result: dict[int, list[dict[str, Any]]] = {subscription_id: [] for subscription_id in ids}
+    if limit < 1 or not ids:
+        return result
+    with get_db() as conn:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start : start + 500]
+            rows = conn.execute(
+                f"""
+                SELECT * FROM message_refs
+                WHERE subscription_id IN ({",".join("?" * len(chunk))})
+                ORDER BY subscription_id, COALESCE(received_at, scanned_at) DESC, id DESC
+                """,
+                chunk,
+            ).fetchall()
+            for row in rows:
+                bucket = result[row["subscription_id"]]
+                if len(bucket) < limit:
+                    bucket.append(dict(row))
+    return result
 
 
 def get_or_create_unsubscribe_operation(
@@ -1936,10 +2063,6 @@ def update_unsubscribe_operation_outcome(
         assert row is not None
         _sync_subscription_outcome(conn, dict(row), completed)
         return dict(row)
-
-
-# Concise alias used by scanner/executor integrations.
-record_operation_outcome = update_unsubscribe_operation_outcome
 
 
 def _sync_subscription_outcome(
@@ -2519,6 +2642,34 @@ def get_locally_cleaned_message_keys(
     return {key for row in rows if (key := message_cleanup_key(*row)) is not None}
 
 
+def get_locally_cleaned_message_keys_by_subscription(
+    subscription_ids: "Iterable[int]",
+) -> dict[int, set[tuple[str, str, str, str]]]:
+    """``get_locally_cleaned_message_keys(subscription_id=...)`` for many subscriptions."""
+    ids = set(subscription_ids)
+    result: dict[int, set[tuple[str, str, str, str]]] = {
+        subscription_id: set() for subscription_id in ids
+    }
+    if not ids:
+        return result
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT o.subscription_id, m.account,
+                      COALESCE(NULLIF(m.message_id, ''),
+                          CASE WHEN json_valid(m.bulk_evidence_json)
+                          THEN json_extract(m.bulk_evidence_json, '$.cleanup_identity') END),
+                      m.from_address, m.received_at
+               FROM mailbox_actions a
+               JOIN unsubscribe_operations o ON o.id = a.operation_id
+               JOIN message_refs m ON m.id = a.message_ref_id
+               WHERE o.affects_subscription = 0 AND a.outcome IN ('moved', 'partial')"""
+        ).fetchall()
+    for subscription_id, *fields in rows:
+        if subscription_id in result and (key := message_cleanup_key(*fields)) is not None:
+            result[subscription_id].add(key)
+    return result
+
+
 def get_operation_metrics(
     *, account: str | None = None, since: datetime | str | None = None
 ) -> dict[str, int]:
@@ -2891,13 +3042,6 @@ def get_rules() -> list[dict]:
         return [dict(row) for row in rows]
 
 
-def delete_rule(pattern: str) -> bool:
-    """Delete a user rule."""
-    with get_db() as conn:
-        cursor = conn.execute("DELETE FROM rules WHERE pattern = ?", (pattern,))
-        return cursor.rowcount > 0
-
-
 def get_subscription_stats() -> dict[str, int]:
     """Count current account/list state rather than historical operation attempts."""
     with get_db() as conn:
@@ -3141,34 +3285,6 @@ def get_user_actions(
         ]
 
 
-def get_user_actions_by_domain_pattern(pattern: str) -> list[UserAction]:
-    """Get user actions for domains matching a pattern (for learning keyword associations)."""
-    with get_db() as conn:
-        rows = conn.execute(
-            """
-            SELECT * FROM user_actions
-            WHERE domain LIKE ?
-            ORDER BY timestamp DESC
-        """,
-            (f"%{pattern}%",),
-        ).fetchall()
-
-        return [
-            UserAction(
-                domain=row["domain"],
-                action=Action(row["action"]),
-                timestamp=_parse_timestamp(row["timestamp"]),
-                ai_recommendation=Action(row["ai_recommendation"])
-                if row["ai_recommendation"]
-                else None,
-                heuristic_score=row["heuristic_score"],
-                open_rate=row["open_rate"],
-                email_count=row["email_count"],
-            )
-            for row in rows
-        ]
-
-
 def get_action_count() -> int:
     """Get total number of logged user actions."""
     with get_db() as conn:
@@ -3258,13 +3374,6 @@ def get_preferences_by_prefix(prefix: str) -> list[UserPreference]:
             )
             for row in rows
         ]
-
-
-def delete_user_preference(feature: str) -> bool:
-    """Delete a user preference."""
-    with get_db() as conn:
-        cursor = conn.execute("DELETE FROM user_preferences WHERE feature = ?", (feature,))
-        return cursor.rowcount > 0
 
 
 def get_learning_stats() -> dict:

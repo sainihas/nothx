@@ -810,19 +810,3 @@ class ClassificationEngine:
         )
 
         return results
-
-    def should_auto_act(self, classification: Classification) -> bool:
-        """Check if we should automatically act on this classification."""
-        if self.config.operation_mode == "confirm":
-            return False  # Always require confirmation
-
-        if classification.action == Action.REVIEW:
-            return False  # Never auto-act on uncertain
-
-        if classification.action in (Action.UNSUB, Action.BLOCK):
-            return classification.confidence >= self.config.thresholds.unsub_confidence
-
-        if classification.action == Action.KEEP:
-            return classification.confidence >= self.config.thresholds.keep_confidence
-
-        return False

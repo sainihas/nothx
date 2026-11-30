@@ -20,14 +20,6 @@ T = TypeVar("T")
 class ErrorCode(Enum):
     """Error codes for classification and categorization."""
 
-    # AI errors
-    AI_PROVIDER_UNAVAILABLE = "ai_provider_unavailable"
-    AI_API_ERROR = "ai_api_error"
-    AI_TIMEOUT = "ai_timeout"
-    AI_RATE_LIMITED = "ai_rate_limited"
-    AI_RESPONSE_PARSE_ERROR = "ai_response_parse_error"
-    AI_INVALID_RESPONSE = "ai_invalid_response"
-
     # IMAP errors
     IMAP_CONNECTION_FAILED = "imap_connection_failed"
     IMAP_AUTH_FAILED = "imap_auth_failed"
@@ -42,23 +34,6 @@ class ErrorCode(Enum):
     OAUTH_FLOW_CANCELLED = "oauth_flow_cancelled"
     OAUTH_NETWORK_ERROR = "oauth_network_error"
     OAUTH_CACHE_ERROR = "oauth_cache_error"
-
-    # HTTP errors
-    HTTP_CONNECTION_ERROR = "http_connection_error"
-    HTTP_TIMEOUT = "http_timeout"
-    HTTP_ERROR_RESPONSE = "http_error_response"
-
-    # Configuration errors
-    CONFIG_INVALID = "config_invalid"
-    CONFIG_MISSING = "config_missing"
-
-    # Database errors
-    DB_CONNECTION_ERROR = "db_connection_error"
-    DB_QUERY_ERROR = "db_query_error"
-
-    # General errors
-    UNKNOWN_ERROR = "unknown_error"
-    VALIDATION_ERROR = "validation_error"
 
 
 @dataclass
@@ -78,21 +53,6 @@ class NothxError(Exception):
         if self.cause:
             parts.append(f" caused by: {self.cause}")
         return "".join(parts)
-
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for logging/serialization."""
-        return {
-            "code": self.code.value,
-            "message": self.message,
-            "details": self.details,
-            "cause": str(self.cause) if self.cause else None,
-        }
-
-
-class AIError(NothxError):
-    """AI-related errors."""
-
-    pass
 
 
 class IMAPError(NothxError):
@@ -121,24 +81,6 @@ class OAuthReconsentRequired(OAuthError):
 
 class OAuthCancelledError(OAuthError):
     """The user cancelled an in-progress OAuth device flow."""
-
-    pass
-
-
-class HTTPError(NothxError):
-    """HTTP request errors."""
-
-    pass
-
-
-class ConfigError(NothxError):
-    """Configuration errors."""
-
-    pass
-
-
-class ValidationError(NothxError):
-    """Data validation errors."""
 
     pass
 
@@ -340,47 +282,3 @@ class RateLimiter:
 
             # Wait a bit before retrying (outside the lock)
             time.sleep(min(0.1, deficit / self.requests_per_second))
-
-    def try_acquire(self) -> bool:
-        """Try to acquire a token without waiting.
-
-        Returns:
-            True if token acquired, False otherwise
-        """
-        with self._lock:
-            return self._refill_and_take()
-
-
-def safe_truncate(text: str, max_length: int, suffix: str = "...") -> str:
-    """
-    Safely truncate text to max_length, respecting UTF-8 boundaries.
-
-    Args:
-        text: Text to truncate
-        max_length: Maximum length in characters
-        suffix: Suffix to add when truncating (default: "...")
-
-    Returns:
-        Truncated text that is valid UTF-8
-    """
-    if len(text) <= max_length:
-        return text
-
-    # Account for suffix length
-    truncate_at = max_length - len(suffix)
-    if truncate_at <= 0:
-        return suffix[:max_length]
-
-    # Truncate and ensure we don't break UTF-8
-    truncated = text[:truncate_at]
-
-    # If we cut in the middle of a multi-byte character, back up
-    # This handles the case where slicing might create invalid UTF-8
-    while truncated:
-        try:
-            truncated.encode("utf-8")
-            break  # The string is valid UTF-8, so we can stop
-        except UnicodeEncodeError:
-            truncated = truncated[:-1]  # Back up one character and try again
-
-    return truncated + suffix

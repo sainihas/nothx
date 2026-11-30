@@ -115,12 +115,6 @@ class RulesMatcher:
         db.add_rule(pattern, action)
         self.reload()
 
-    def remove_rule(self, pattern: str) -> bool:
-        """Remove a rule."""
-        result = db.delete_rule(pattern)
-        self.reload()
-        return result
-
     def get_rules(self) -> list[dict]:
         """Get all rules."""
         return self._load_rules()

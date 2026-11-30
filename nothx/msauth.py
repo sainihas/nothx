@@ -11,7 +11,6 @@ partially serialized refresh token behind.
 
 from __future__ import annotations
 
-import base64
 import fcntl
 import json
 import os
@@ -40,8 +39,9 @@ AUTHORITY = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
 DEVICE_CODE_URL = f"{AUTHORITY}/devicecode"
 TOKEN_URL = f"{AUTHORITY}/token"
 
-IMAP_SCOPE = "https://outlook.office.com/IMAP.AccessAsUser.All"
-SMTP_SCOPE = "https://outlook.office.com/SMTP.Send"
+OUTLOOK_RESOURCE = "https://outlook.office.com"
+IMAP_SCOPE = f"{OUTLOOK_RESOURCE}/IMAP.AccessAsUser.All"
+SMTP_SCOPE = f"{OUTLOOK_RESOURCE}/SMTP.Send"
 OFFLINE_ACCESS_SCOPE = "offline_access"
 REQUIRED_RESOURCE_SCOPES = (IMAP_SCOPE, SMTP_SCOPE)
 REQUIRED_SCOPES = (*REQUIRED_RESOURCE_SCOPES, OFFLINE_ACCESS_SCOPE)
@@ -340,21 +340,22 @@ def _scope_string(value: object) -> str:
     return " ".join(_scope_values(value))
 
 
+def _scope_key(scope: str) -> str:
+    # The token endpoint may report a resource scope without its resource URI.
+    # IMAP and SMTP scopes exist only on the Outlook resource, so a bare name
+    # means the same grant; scopes on another resource never match.
+    if "://" not in scope and scope.casefold() != OFFLINE_ACCESS_SCOPE.casefold():
+        scope = f"{OUTLOOK_RESOURCE}/{scope}"
+    return scope.casefold()
+
+
 def missing_required_scopes(
     granted_scope: object,
     required_scopes: Sequence[str] = REQUIRED_RESOURCE_SCOPES,
 ) -> tuple[str, ...]:
     """Return required resource scopes absent from a token response/cache entry."""
-    granted = {scope.casefold() for scope in _scope_values(granted_scope)}
-    return tuple(scope for scope in required_scopes if scope.casefold() not in granted)
-
-
-def has_required_scopes(
-    granted_scope: object,
-    required_scopes: Sequence[str] = REQUIRED_RESOURCE_SCOPES,
-) -> bool:
-    """Return whether all required resource scopes were granted."""
-    return not missing_required_scopes(granted_scope, required_scopes)
+    granted = {_scope_key(scope) for scope in _scope_values(granted_scope)}
+    return tuple(scope for scope in required_scopes if _scope_key(scope) not in granted)
 
 
 def _empty_cache() -> dict[str, Any]:
@@ -548,13 +549,16 @@ def save_token(
         if not isinstance(refresh, str) or not refresh:
             refresh = previous.get("refresh_token") if same_client else None
 
-        granted_scope = _scope_string(token.get("scope"))
-        if not granted_scope and same_client:
-            granted_scope = _scope_string(previous.get("scope"))
-
         requested_scope = _scope_string(requested_scopes)
         if not requested_scope and same_client:
             requested_scope = _scope_string(previous.get("requested_scope"))
+
+        granted_scope = _scope_string(token.get("scope"))
+        if not granted_scope and same_client:
+            granted_scope = _scope_string(previous.get("scope"))
+        if not granted_scope:
+            # RFC 6749 section 5.1: an omitted scope equals the requested scope.
+            granted_scope = requested_scope
 
         accounts[key] = {
             "access_token": access_token,
@@ -683,13 +687,49 @@ def get_access_token(email: str, client_id: str, force_refresh: bool = False) ->
     return refreshed_access
 
 
+_SETUP_HINTS = (
+    (
+        ("AADSTS7000218", "client_assertion", "client_secret"),
+        "Turn on 'Allow public client flows' under Authentication in the Microsoft "
+        "app registration.",
+    ),
+    (
+        (
+            "AADSTS70002",
+            "AADSTS700016",
+            "AADSTS50020",
+            "not enabled for consumers",
+            "unauthorized_client",
+        ),
+        "Set the Microsoft app registration's supported account types to include "
+        "personal Microsoft accounts, and check the application ID.",
+    ),
+    (
+        ("AADSTS65001", "AADSTS65004", "access_denied", "authorization_declined"),
+        "Approve every requested permission when you sign in.",
+    ),
+)
+
+
+def setup_hint(error: OAuthError) -> str | None:
+    """Return the fix for a Microsoft rejection caused by app setup or declined consent."""
+    text = " ".join(
+        str(part)
+        for part in (
+            error.message,
+            error.details.get("error"),
+            error.details.get("error_description"),
+        )
+        if part
+    ).casefold()
+    for markers, hint in _SETUP_HINTS:
+        if any(marker.casefold() in text for marker in markers):
+            return hint
+    return None
+
+
 def build_xoauth2_bytes(email: str, access_token: str) -> bytes:
     """Build the SASL XOAUTH2 initial response used by IMAP and SMTP."""
     if "\x01" in email or "\x01" in access_token:
         raise ValueError("XOAUTH2 values must not contain control-A")
     return f"user={email}\x01auth=Bearer {access_token}\x01\x01".encode()
-
-
-def build_xoauth2_base64(email: str, access_token: str) -> str:
-    """Build base64 XOAUTH2 text for SMTP's ``AUTH XOAUTH2`` command."""
-    return base64.b64encode(build_xoauth2_bytes(email, access_token)).decode("ascii")

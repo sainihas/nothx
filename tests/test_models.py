@@ -67,15 +67,15 @@ class TestListUnsubscribeParsing:
     def test_single_https_url(self):
         header = make_header(list_unsubscribe="<https://example.com/unsub?id=123>")
         assert header.list_unsubscribe_targets == ["https://example.com/unsub?id=123"]
-        assert header.list_unsubscribe_url == "https://example.com/unsub?id=123"
-        assert header.list_unsubscribe_mailto is None
 
     def test_url_and_mailto(self):
         header = make_header(
             list_unsubscribe="<https://example.com/unsub>, <mailto:unsub@example.com>"
         )
-        assert header.list_unsubscribe_url == "https://example.com/unsub"
-        assert header.list_unsubscribe_mailto == "mailto:unsub@example.com"
+        assert header.list_unsubscribe_targets == [
+            "https://example.com/unsub",
+            "mailto:unsub@example.com",
+        ]
 
     def test_preference_order_preserved(self):
         header = make_header(
@@ -104,23 +104,19 @@ class TestListUnsubscribeParsing:
     def test_bare_url_without_brackets(self):
         """Non-compliant senders omit angle brackets entirely."""
         header = make_header(list_unsubscribe="https://example.com/unsub")
-        assert header.list_unsubscribe_url == "https://example.com/unsub"
+        assert header.list_unsubscribe_targets == ["https://example.com/unsub"]
 
     def test_dangerous_scheme_ignored(self):
         header = make_header(list_unsubscribe="<file:///etc/passwd>")
         assert header.list_unsubscribe_targets == []
-        assert header.list_unsubscribe_url is None
 
     def test_multiple_http_urls(self):
         header = make_header(list_unsubscribe="<https://a.com/u>, <https://b.com/u>")
         assert header.list_unsubscribe_targets == ["https://a.com/u", "https://b.com/u"]
-        assert header.list_unsubscribe_url == "https://a.com/u"
 
     def test_no_header(self):
         header = make_header()
         assert header.list_unsubscribe_targets == []
-        assert header.list_unsubscribe_url is None
-        assert header.list_unsubscribe_mailto is None
 
     def test_empty_brackets(self):
         header = make_header(list_unsubscribe="<>")

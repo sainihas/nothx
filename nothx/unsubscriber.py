@@ -15,7 +15,7 @@ from email.mime.text import MIMEText
 from . import __version__, db, msauth
 from .authres import has_aligned_dkim_pass
 from .classifier.utils import matches_safety_pattern
-from .config import CURRENT_UNSUBSCRIBE_CONSENT_VERSION, AccountConfig, Config
+from .config import AccountConfig, Config
 from .confirmation import confirmation_request, visible_text
 from .errors import RateLimiter
 from .models import (
@@ -58,7 +58,6 @@ GET_RESPONSE_MAX_BODY = 128 * 1024
 MAX_UNSUB_URI = 4096
 MAX_MAILTO_SUBJECT = 998
 MAX_MAILTO_BODY = 16_384
-AUTOMATION_CONSENT_VERSION = CURRENT_UNSUBSCRIBE_CONSENT_VERSION
 MAX_MESSAGE_PLANS = 3
 MAX_TARGET_ATTEMPTS = 5
 MAX_RETRY_AFTER = 60.0
@@ -1453,8 +1452,3 @@ def _check_structural_interaction_markers(body: str) -> bool:
         "preference center",
     )
     return any(marker in body_lower for marker in structural_markers)
-
-
-def _check_needs_user_indicators(body: str) -> bool:
-    """Identify responses that safe, stateless GET cannot complete."""
-    return _check_interaction_gate_indicators(body) or _check_structural_interaction_markers(body)

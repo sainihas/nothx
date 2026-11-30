@@ -191,5 +191,7 @@ class TestEmailHeader:
             message_id="123",
             list_unsubscribe="<https://example.com/unsub?id=123>, <mailto:unsub@example.com>",
         )
-        assert header.list_unsubscribe_url == "https://example.com/unsub?id=123"
-        assert header.list_unsubscribe_mailto == "mailto:unsub@example.com"
+        assert header.list_unsubscribe_targets == [
+            "https://example.com/unsub?id=123",
+            "mailto:unsub@example.com",
+        ]

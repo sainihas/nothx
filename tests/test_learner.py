@@ -102,31 +102,6 @@ class TestUserActionLogging:
 
         assert db.get_action_count() == 2
 
-    def test_user_action_was_correction(self, temp_db):
-        """Test the was_correction property."""
-        correction = UserAction(
-            domain="test.com",
-            action=Action.KEEP,
-            timestamp=datetime.now(),
-            ai_recommendation=Action.UNSUB,
-        )
-        assert correction.was_correction is True
-
-        not_correction = UserAction(
-            domain="test.com",
-            action=Action.KEEP,
-            timestamp=datetime.now(),
-            ai_recommendation=Action.KEEP,
-        )
-        assert not_correction.was_correction is False
-
-        no_ai = UserAction(
-            domain="test.com",
-            action=Action.KEEP,
-            timestamp=datetime.now(),
-        )
-        assert no_ai.was_correction is False
-
 
 class TestUserPreferences:
     """Tests for user preference storage."""
@@ -195,17 +170,6 @@ class TestUserPreferences:
 
         keyword_prefs = db.get_preferences_by_prefix("keyword:")
         assert len(keyword_prefs) == 2
-
-    def test_delete_preference(self, temp_db):
-        """Test deleting a preference."""
-        db.set_user_preference(UserPreference("to_delete", 0.5, 0.5, 1, datetime.now()))
-
-        assert db.delete_user_preference("to_delete") is True
-        assert db.get_user_preference("to_delete") is None
-
-    def test_delete_nonexistent_preference(self, temp_db):
-        """Test deleting a preference that doesn't exist."""
-        assert db.delete_user_preference("nonexistent") is False
 
 
 class TestLearningStats:

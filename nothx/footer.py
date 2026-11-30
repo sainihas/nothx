@@ -664,32 +664,3 @@ def extract_footer_candidates(
 def candidate_fingerprint(uri: str) -> str:
     """Return a stable identifier so raw tokens need not be stored."""
     return hashlib.sha256(uri.encode("utf-8", errors="surrogatepass")).hexdigest()
-
-
-def redact_footer_uri(uri: str) -> str:
-    """Remove opaque query/fragment/user information for logs and exports."""
-    try:
-        parsed = urllib.parse.urlsplit(uri)
-    except ValueError:
-        return "<invalid-footer-target>"
-    if parsed.scheme.casefold() == "mailto":
-        recipient = urllib.parse.unquote(parsed.path)
-        domain = recipient.rsplit("@", 1)[-1] if "@" in recipient else "invalid"
-        return f"mailto:<redacted>@{domain.casefold()}"
-    if parsed.scheme.casefold() == "https" and parsed.hostname:
-        host = parsed.hostname.casefold()
-        try:
-            port = parsed.port
-        except ValueError:
-            return "<invalid-footer-target>"
-        if port and port != 443:
-            host = f"{host}:{port}"
-        segments = []
-        for segment in (parsed.path or "/").split("/"):
-            unquoted = urllib.parse.unquote(segment)
-            looks_opaque = len(unquoted) > 32 or bool(
-                re.search(r"(?i)(?:[a-f0-9]{24,}|[a-z0-9_-]{32,})", unquoted)
-            )
-            segments.append("[redacted]" if looks_opaque else segment)
-        return urllib.parse.urlunsplit(("https", host, "/".join(segments), "", ""))
-    return "<invalid-footer-target>"

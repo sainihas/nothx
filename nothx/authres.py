@@ -143,15 +143,6 @@ def _authserv_matches(authserv_id: str, patterns: tuple[str, ...]) -> bool:
     return False
 
 
-def _result_to_bool(result: str) -> bool | None:
-    result = result.lower()
-    if result == "pass":
-        return True
-    if result == "fail":
-        return False
-    return None  # none, neutral, softfail, temperror, permerror, policy, ...
-
-
 def _result_to_enum(result: str) -> AuthResult:
     try:
         return AuthResult(result.casefold())

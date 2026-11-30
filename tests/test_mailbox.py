@@ -193,8 +193,6 @@ class TestFlagParsing:
             {"$junk", "$notjunk", "$phishing", "$canunsubscribe", "custom"}
         )
         assert flags.is_junk
-        assert flags.is_not_junk
-        assert flags.is_phishing
         assert flags.can_unsubscribe
 
     def test_invalid_or_missing_flags_are_empty(self) -> None:

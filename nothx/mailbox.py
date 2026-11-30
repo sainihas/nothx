@@ -55,14 +55,6 @@ class ParsedFlags:
         return self.has("$junk") or self.has(r"\junk")
 
     @property
-    def is_not_junk(self) -> bool:
-        return self.has("$notjunk")
-
-    @property
-    def is_phishing(self) -> bool:
-        return self.has("$phishing")
-
-    @property
     def can_unsubscribe(self) -> bool:
         return self.has("$canunsubscribe")
 

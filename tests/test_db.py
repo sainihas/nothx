@@ -142,21 +142,6 @@ class TestRulesOperations:
         assert len(rules) == 1
         assert rules[0]["action"] == "unsub"
 
-    def test_delete_rule(self, temp_db):
-        """Test deleting a rule."""
-        db.add_rule("*.test.com", "keep")
-
-        result = db.delete_rule("*.test.com")
-        assert result is True
-
-        rules = db.get_rules()
-        assert len(rules) == 0
-
-    def test_delete_nonexistent_rule(self, temp_db):
-        """Test deleting a rule that doesn't exist."""
-        result = db.delete_rule("nonexistent")
-        assert result is False
-
 
 class TestRunLogging:
     """Tests for run statistics logging."""

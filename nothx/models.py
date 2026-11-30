@@ -367,22 +367,6 @@ class EmailHeader:
         return targets
 
     @property
-    def list_unsubscribe_url(self) -> str | None:
-        """First http(s) URL from List-Unsubscribe, if any."""
-        for uri in self.list_unsubscribe_targets:
-            if uri.lower().startswith(("https://", "http://")):
-                return uri
-        return None
-
-    @property
-    def list_unsubscribe_mailto(self) -> str | None:
-        """First mailto URI from List-Unsubscribe, if any."""
-        for uri in self.list_unsubscribe_targets:
-            if uri.lower().startswith("mailto:"):
-                return uri
-        return None
-
-    @property
     def normalized_list_id(self) -> str | None:
         """Return the RFC 2919 identifier inside angle brackets."""
         if not self.list_id:
@@ -409,28 +393,6 @@ class EmailHeader:
         if self.uid is None or self.uidvalidity is None or not account:
             return None
         return MessageRef(account.casefold(), self.mailbox_name, self.uidvalidity, self.uid)
-
-    @property
-    def has_compliant_one_click(self) -> bool:
-        """Whether header syntax and server/DKIM evidence permit RFC 8058 POST.
-
-        RFC 8058 requires exactly one HTTPS URI in List-Unsubscribe; mailto
-        URIs beside it are explicitly permitted (and standard practice).
-        """
-        exact_post = (self.list_unsubscribe_post or "").strip().casefold()
-        web_targets = [
-            uri
-            for uri in self.list_unsubscribe_targets
-            if uri.lower().startswith(("https://", "http://"))
-        ]
-        return (
-            self.list_unsubscribe_count == 1
-            and self.list_unsubscribe_post_count == 1
-            and exact_post == "list-unsubscribe=one-click"
-            and len(web_targets) == 1
-            and web_targets[0].lower().startswith("https://")
-            and (self.server_can_unsubscribe or self.dkim_covers_unsubscribe)
-        )
 
 
 @dataclass
@@ -577,11 +539,6 @@ class UserAction:
     heuristic_score: int | None = None
     open_rate: float | None = None
     email_count: int | None = None
-
-    @property
-    def was_correction(self) -> bool:
-        """Check if this action differed from AI recommendation."""
-        return self.ai_recommendation is not None and self.action != self.ai_recommendation
 
 
 @dataclass

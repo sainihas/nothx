@@ -398,11 +398,6 @@ class Config:
         return self.unsubscribe_consent_version != CONSENT_REVOKED
 
     @property
-    def permits_automatic_unsubscribe(self) -> bool:
-        """Compatibility alias for the unsubscribe-contact consent."""
-        return self.permits_unsubscribe
-
-    @property
     def permits_mailbox_mutation(self) -> bool:
         """Junk/mailbox writes are permitted unless explicitly revoked."""
         return self.mailbox_mutation_consent_version != CONSENT_REVOKED

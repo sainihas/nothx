@@ -1204,28 +1204,6 @@ def get_mailbox_state(account: str, mailbox: str) -> dict[str, Any] | None:
         )
 
 
-def list_mailbox_states(
-    *, account: str | None = None, mailbox_role: str | None = None
-) -> list[dict[str, Any]]:
-    if mailbox_role not in (None, "inbox", "junk", "custom"):
-        raise ValueError("Invalid mailbox role")
-    clauses: list[str] = []
-    params: list[Any] = []
-    if account is not None:
-        clauses.append("account = ?")
-        params.append(account.strip())
-    if mailbox_role is not None:
-        clauses.append("mailbox_role = ?")
-        params.append(mailbox_role)
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    with get_db() as conn:
-        rows = conn.execute(
-            f"SELECT * FROM mailbox_state{where} ORDER BY account, mailbox_role, mailbox",
-            params,
-        ).fetchall()
-        return [dict(row) for row in rows]
-
-
 def upsert_message_ref(
     subscription_id: int,
     account: str,
@@ -1350,37 +1328,6 @@ def upsert_message_ref(
         ):
             result[key.removesuffix("_json")] = json.loads(result[key]) if result[key] else None
         return result
-
-
-def get_message_ref(
-    message_ref_id: int | None = None,
-    *,
-    account: str | None = None,
-    mailbox: str | None = None,
-    uidvalidity: int | None = None,
-    uid: int | None = None,
-) -> dict[str, Any] | None:
-    """Get a message reference by ID or complete IMAP UID identity."""
-    with get_db() as conn:
-        if message_ref_id is not None:
-            if any(value is not None for value in (account, mailbox, uidvalidity, uid)):
-                raise ValueError("Use either message_ref_id or the complete UID identity")
-            return _dict_row(
-                conn.execute(
-                    "SELECT * FROM message_refs WHERE id = ?", (message_ref_id,)
-                ).fetchone()
-            )
-        if None in (account, mailbox, uidvalidity, uid):
-            raise ValueError("account, mailbox, uidvalidity, and uid are required")
-        return _dict_row(
-            conn.execute(
-                """
-                SELECT * FROM message_refs
-                WHERE account = ? AND mailbox = ? AND uidvalidity = ? AND uid = ?
-                """,
-                (account, mailbox, uidvalidity, uid),
-            ).fetchone()
-        )
 
 
 def list_message_refs(
@@ -1934,10 +1881,6 @@ def update_unsubscribe_operation_outcome(
         assert row is not None
         _sync_subscription_outcome(conn, dict(row), completed)
         return dict(row)
-
-
-# Concise alias used by scanner/executor integrations.
-record_operation_outcome = update_unsubscribe_operation_outcome
 
 
 def _sync_subscription_outcome(
@@ -2889,13 +2832,6 @@ def get_rules() -> list[dict]:
         return [dict(row) for row in rows]
 
 
-def delete_rule(pattern: str) -> bool:
-    """Delete a user rule."""
-    with get_db() as conn:
-        cursor = conn.execute("DELETE FROM rules WHERE pattern = ?", (pattern,))
-        return cursor.rowcount > 0
-
-
 def get_subscription_stats() -> dict[str, int]:
     """Count current account/list state rather than historical operation attempts."""
     with get_db() as conn:
@@ -3139,34 +3075,6 @@ def get_user_actions(
         ]
 
 
-def get_user_actions_by_domain_pattern(pattern: str) -> list[UserAction]:
-    """Get user actions for domains matching a pattern (for learning keyword associations)."""
-    with get_db() as conn:
-        rows = conn.execute(
-            """
-            SELECT * FROM user_actions
-            WHERE domain LIKE ?
-            ORDER BY timestamp DESC
-        """,
-            (f"%{pattern}%",),
-        ).fetchall()
-
-        return [
-            UserAction(
-                domain=row["domain"],
-                action=Action(row["action"]),
-                timestamp=_parse_timestamp(row["timestamp"]),
-                ai_recommendation=Action(row["ai_recommendation"])
-                if row["ai_recommendation"]
-                else None,
-                heuristic_score=row["heuristic_score"],
-                open_rate=row["open_rate"],
-                email_count=row["email_count"],
-            )
-            for row in rows
-        ]
-
-
 def get_action_count() -> int:
     """Get total number of logged user actions."""
     with get_db() as conn:
@@ -3256,13 +3164,6 @@ def get_preferences_by_prefix(prefix: str) -> list[UserPreference]:
             )
             for row in rows
         ]
-
-
-def delete_user_preference(feature: str) -> bool:
-    """Delete a user preference."""
-    with get_db() as conn:
-        cursor = conn.execute("DELETE FROM user_preferences WHERE feature = ?", (feature,))
-        return cursor.rowcount > 0
 
 
 def get_learning_stats() -> dict:

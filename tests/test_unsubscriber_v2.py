@@ -11,7 +11,7 @@ from email.mime.text import MIMEText
 import pytest
 
 from nothx import unsubscriber
-from nothx.config import CONSENT_REVOKED, AccountConfig, Config
+from nothx.config import CONSENT_REVOKED, CURRENT_UNSUBSCRIBE_CONSENT_VERSION, AccountConfig, Config
 from nothx.models import (
     AuthenticationEvidence,
     AuthResult,
@@ -30,7 +30,7 @@ def no_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def consented_config() -> Config:
-    return Config(unsubscribe_consent_version=unsubscriber.AUTOMATION_CONSENT_VERSION)
+    return Config(unsubscribe_consent_version=CURRENT_UNSUBSCRIBE_CONSENT_VERSION)
 
 
 def trusted_auth() -> AuthenticationEvidence:
@@ -119,7 +119,7 @@ class TestAutomaticGates:
             return FetchResponse(200, "", url, 0)
 
         monkeypatch.setattr(unsubscriber, "safe_fetch", fake_fetch)
-        config = Config(unsubscribe_consent_version=unsubscriber.AUTOMATION_CONSENT_VERSION + 1)
+        config = Config(unsubscribe_consent_version=CURRENT_UNSUBSCRIBE_CONSENT_VERSION + 1)
 
         result = unsubscriber.unsubscribe_subscription(
             [header(one_click=True, can_unsubscribe=True)], config

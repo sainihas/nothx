@@ -79,21 +79,6 @@ class NothxError(Exception):
             parts.append(f" caused by: {self.cause}")
         return "".join(parts)
 
-    def to_dict(self) -> dict[str, Any]:
-        """Convert to dictionary for logging/serialization."""
-        return {
-            "code": self.code.value,
-            "message": self.message,
-            "details": self.details,
-            "cause": str(self.cause) if self.cause else None,
-        }
-
-
-class AIError(NothxError):
-    """AI-related errors."""
-
-    pass
-
 
 class IMAPError(NothxError):
     """IMAP-related errors."""
@@ -127,18 +112,6 @@ class OAuthCancelledError(OAuthError):
 
 class HTTPError(NothxError):
     """HTTP request errors."""
-
-    pass
-
-
-class ConfigError(NothxError):
-    """Configuration errors."""
-
-    pass
-
-
-class ValidationError(NothxError):
-    """Data validation errors."""
 
     pass
 
@@ -340,47 +313,3 @@ class RateLimiter:
 
             # Wait a bit before retrying (outside the lock)
             time.sleep(min(0.1, deficit / self.requests_per_second))
-
-    def try_acquire(self) -> bool:
-        """Try to acquire a token without waiting.
-
-        Returns:
-            True if token acquired, False otherwise
-        """
-        with self._lock:
-            return self._refill_and_take()
-
-
-def safe_truncate(text: str, max_length: int, suffix: str = "...") -> str:
-    """
-    Safely truncate text to max_length, respecting UTF-8 boundaries.
-
-    Args:
-        text: Text to truncate
-        max_length: Maximum length in characters
-        suffix: Suffix to add when truncating (default: "...")
-
-    Returns:
-        Truncated text that is valid UTF-8
-    """
-    if len(text) <= max_length:
-        return text
-
-    # Account for suffix length
-    truncate_at = max_length - len(suffix)
-    if truncate_at <= 0:
-        return suffix[:max_length]
-
-    # Truncate and ensure we don't break UTF-8
-    truncated = text[:truncate_at]
-
-    # If we cut in the middle of a multi-byte character, back up
-    # This handles the case where slicing might create invalid UTF-8
-    while truncated:
-        try:
-            truncated.encode("utf-8")
-            break  # The string is valid UTF-8, so we can stop
-        except UnicodeEncodeError:
-            truncated = truncated[:-1]  # Back up one character and try again
-
-    return truncated + suffix

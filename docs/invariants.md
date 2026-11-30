@@ -59,8 +59,9 @@ NOTHX_INVARIANT_EXAMPLES=5000 pytest tests/test_invariants_*.py     # ~2.5 min
 | [INV-29](#inv-29) | A manual keep/block survives automatic upserts | tested |
 | [INV-30](#inv-30) | Config round-trips; environment secrets never reach disk | tested / **FIXED** (secrets) |
 | [INV-31](#inv-31) | `ensure_utc` is idempotent and keeps aware instants | tested |
+| [INV-32](#inv-32) | A terminal unsubscribe/block outcome never regresses; late writes are no-ops | **FIXED** |
 
-Totals: 14 proven, 8 tested, 9 fixed after a counterexample (4 of those were a
+Totals: 14 proven, 8 tested, 10 fixed after a counterexample (4 of those were a
 secondary clause of an otherwise proven or tested invariant). No invariant has
 an open counterexample.
 
@@ -627,3 +628,24 @@ Relied on by: every timestamp nothx persists or compares (`timeutil` docstring).
 Status: **tested**, 5,000 cases with fixed offsets (every datetime nothx parses
 has a numeric offset). Values within a day of `datetime.min`/`max` overflow when
 shifted; nothing reachable produces them.
+
+### INV-32
+
+**Once an unsubscribe or block operation is `verified_quiet` or `blocked`,
+`update_unsubscribe_operation_outcome` never changes its outcome. A later write
+of another outcome, or one from an executor whose claim the terminal write
+already cleared, is a no-op that returns the stored row (logged at debug).**
+
+Relied on by: every outcome writer in `cli.py` (unsubscribe execution, delivery
+verification, Junk moves, consent parking and draining), which records results
+without first rereading the operation.
+
+Status: **FIXED.** A late write raised `ValueError: Cannot regress terminal
+outcome blocked` and aborted the run. Counterexample: an operation keyed
+`block-consent-v1` already `blocked`; `_record_persisted_block_needs_consent`
+for the same sender wrote `needs_user` to it. The guard now returns the stored
+row instead. Non-terminal rules are unchanged: a foreign claim still raises, and
+`requested` still cannot fall back to `needs_user` or `failed`. **Tested**: 1,250
+sequences of up to ten writes, claimed and unclaimed, both kinds, checked against
+a model of those rules. Tests: `test_inv32_terminal_operation_outcomes_never_regress`,
+`test_inv32_block_consent_on_a_terminal_operation_does_not_crash`.

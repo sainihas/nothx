@@ -746,9 +746,10 @@ class TestGroupedOperations:
         due = db.list_operations_due_for_verification()
         assert [item["id"] for item in due] == [operation["id"]]
 
-        db.update_unsubscribe_operation_outcome(operation["id"], "verified_quiet")
-        with pytest.raises(ValueError, match="Cannot regress"):
-            db.update_unsubscribe_operation_outcome(operation["id"], "failed")
+        verified = db.update_unsubscribe_operation_outcome(operation["id"], "verified_quiet")
+        late = db.update_unsubscribe_operation_outcome(operation["id"], "failed")
+        assert late == verified
+        assert db.get_unsubscribe_operation(operation["id"]) == verified
 
     def test_mailbox_actions_and_grouped_metrics(self, state_db):
         subscription = _subscription()

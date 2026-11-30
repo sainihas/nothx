@@ -11,6 +11,7 @@ import email.utils
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -26,6 +27,8 @@ from typing import Any
 from .config import get_db_path
 from .models import Action, RunStats, SenderStatus, UnsubMethod, UserAction, UserPreference
 from .timeutil import ensure_utc, utcnow
+
+logger = logging.getLogger(__name__)
 
 BUSY_TIMEOUT_MS = 5_000
 _metadata_connection: ContextVar[sqlite3.Connection | None] = ContextVar(
@@ -426,6 +429,7 @@ _OPERATION_OUTCOMES = (
     "failed",
     "blocked",
 )
+_TERMINAL_OPERATION_OUTCOMES = frozenset({"verified_quiet", "blocked"})
 
 
 def _has_user_tables(conn: sqlite3.Connection) -> bool:
@@ -2001,7 +2005,11 @@ def update_unsubscribe_operation_outcome(
     detail_redacted: str | None = None,
     claim_owner: str | None = None,
 ) -> dict[str, Any]:
-    """Record a grouped result without allowing accepted work to regress."""
+    """Record a grouped result without allowing accepted work to regress.
+
+    Once an operation is terminal (``verified_quiet`` or ``blocked``), a repeat
+    or late write that would change it is a no-op returning the stored row.
+    """
     if outcome not in _OPERATION_OUTCOMES:
         raise ValueError("Invalid grouped outcome")
     detail_redacted = _validate_redacted(detail_redacted)
@@ -2013,13 +2021,23 @@ def update_unsubscribe_operation_outcome(
         ).fetchone()
         if current is None:
             raise ValueError("Unknown operation_id")
-        if current["claim_owner"] is not None and current["claim_owner"] != claim_owner:
-            raise ValueError("Unsubscribe operation claim is not owned by this executor")
-        if claim_owner is not None and current["claim_owner"] != claim_owner:
-            raise ValueError("Unsubscribe operation claim is not owned by this executor")
         current_outcome = current["outcome"]
-        if current_outcome in ("verified_quiet", "blocked") and outcome != current_outcome:
-            raise ValueError(f"Cannot regress terminal outcome {current_outcome}")
+        foreign_claim = current["claim_owner"] != claim_owner
+        # A terminal outcome is final. A repeat or late write (another outcome,
+        # or one from an executor whose claim the terminal write already
+        # cleared) leaves it untouched instead of failing the run.
+        if current_outcome in _TERMINAL_OPERATION_OUTCOMES and (
+            outcome != current_outcome or foreign_claim
+        ):
+            logger.debug(
+                "Ignoring late %s outcome for operation %s; it is already %s",
+                outcome,
+                operation_id,
+                current_outcome,
+            )
+            return dict(current)
+        if foreign_claim:
+            raise ValueError("Unsubscribe operation claim is not owned by this executor")
         if current_outcome == "requested" and outcome in ("needs_user", "failed"):
             raise ValueError("An accepted request cannot regress to an unaccepted outcome")
 

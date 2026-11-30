@@ -47,7 +47,7 @@ class TestConfigBasics:
         assert config.scan_junk is True
         assert config.footer_scan_enabled is False
         # Automation consent is granted by default; only an explicit revoke removes it.
-        assert config.permits_automatic_unsubscribe is True
+        assert config.permits_unsubscribe is True
         assert config.permits_mailbox_mutation is True
 
     def test_ai_config_defaults(self):
@@ -106,7 +106,7 @@ class TestConfigBasics:
             mailbox_mutation_consent_version=CURRENT_MAILBOX_MUTATION_CONSENT_VERSION,
         )
 
-        assert config.permits_automatic_unsubscribe is True
+        assert config.permits_unsubscribe is True
         assert config.permits_mailbox_mutation is True
 
     def test_revoked_sentinel_disables_each_side_effect(self):
@@ -115,7 +115,7 @@ class TestConfigBasics:
             mailbox_mutation_consent_version=CONSENT_REVOKED,
         )
 
-        assert config.permits_automatic_unsubscribe is False
+        assert config.permits_unsubscribe is False
         assert config.permits_mailbox_mutation is False
 
     def test_legacy_stored_zero_still_permits(self):
@@ -126,7 +126,7 @@ class TestConfigBasics:
             mailbox_mutation_consent_version=0,
         )
 
-        assert config.permits_automatic_unsubscribe is True
+        assert config.permits_unsubscribe is True
         assert config.permits_mailbox_mutation is True
 
 

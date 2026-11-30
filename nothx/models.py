@@ -1,6 +1,7 @@
 """Data models for nothx."""
 
 import email.utils
+import functools
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -15,6 +16,51 @@ _UNSUB_TARGET_RE = re.compile(r"<([^>]*)>")
 
 _ALLOWED_UNSUB_SCHEMES = ("https://", "http://", "mailto:")
 _LIST_ID_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]{1,255}$")
+
+
+@functools.lru_cache(maxsize=16384)
+def _sender_address(sender: str | None) -> str:
+    """Extract the addr-spec from a From header value, or '' if invalid.
+
+    A pure function of the header string; scans read the same From values
+    hundreds of thousands of times, so results are memoized.
+    """
+    try:
+        sender = sender or ""
+        if "\r" in sender or "\n" in sender:
+            if re.search(r"\r(?!\n)|\n(?![ \t])", sender):
+                return ""
+            unfolded = re.sub(r"\r?\n[ \t]+", " ", sender)
+            parsed = HeaderRegistry()("From", unfolded)
+            if (
+                not isinstance(parsed, AddressHeader)
+                or parsed.defects
+                or len(parsed.addresses) != 1
+            ):
+                return ""
+            addr = parsed.addresses[0].addr_spec
+        else:
+            _, addr = email.utils.parseaddr(sender)
+            if not addr:
+                match = re.search(r"<([^>]*)>", sender)
+                if match:
+                    _, addr = email.utils.parseaddr(match.group(1))
+    except (TypeError, AttributeError, ValueError, HeaderParseError, IndexError):
+        return ""
+    addr = addr.lower().strip()
+    if len(addr) > 320 or addr.count("@") != 1 or any(ch.isspace() or ord(ch) < 33 for ch in addr):
+        return ""
+    local, domain = addr.rsplit("@", 1)
+    if (
+        not local
+        or not domain
+        or " " in domain
+        or "." not in domain
+        or domain.startswith(".")
+        or domain.endswith(".")
+    ):
+        return ""
+    return addr
 
 
 class EmailType(Enum):
@@ -293,46 +339,10 @@ class EmailHeader:
     @property
     def sender_address(self) -> str:
         """Extract the addr-spec from the From header, or '' if invalid."""
-        try:
-            sender = self.sender or ""
-            if "\r" in sender or "\n" in sender:
-                if re.search(r"\r(?!\n)|\n(?![ \t])", sender):
-                    return ""
-                unfolded = re.sub(r"\r?\n[ \t]+", " ", sender)
-                parsed = HeaderRegistry()("From", unfolded)
-                if (
-                    not isinstance(parsed, AddressHeader)
-                    or parsed.defects
-                    or len(parsed.addresses) != 1
-                ):
-                    return ""
-                addr = parsed.addresses[0].addr_spec
-            else:
-                _, addr = email.utils.parseaddr(sender)
-                if not addr:
-                    match = re.search(r"<([^>]*)>", sender)
-                    if match:
-                        _, addr = email.utils.parseaddr(match.group(1))
-        except (TypeError, AttributeError, ValueError, HeaderParseError, IndexError):
-            return ""
-        addr = addr.lower().strip()
-        if (
-            len(addr) > 320
-            or addr.count("@") != 1
-            or any(ch.isspace() or ord(ch) < 33 for ch in addr)
-        ):
-            return ""
-        local, domain = addr.rsplit("@", 1)
-        if (
-            not local
-            or not domain
-            or " " in domain
-            or "." not in domain
-            or domain.startswith(".")
-            or domain.endswith(".")
-        ):
-            return ""
-        return addr
+        sender = self.sender
+        if isinstance(sender, str):
+            return _sender_address(sender)
+        return _sender_address.__wrapped__(sender)
 
     @property
     def domain(self) -> str:
@@ -367,22 +377,6 @@ class EmailHeader:
         return targets
 
     @property
-    def list_unsubscribe_url(self) -> str | None:
-        """First http(s) URL from List-Unsubscribe, if any."""
-        for uri in self.list_unsubscribe_targets:
-            if uri.lower().startswith(("https://", "http://")):
-                return uri
-        return None
-
-    @property
-    def list_unsubscribe_mailto(self) -> str | None:
-        """First mailto URI from List-Unsubscribe, if any."""
-        for uri in self.list_unsubscribe_targets:
-            if uri.lower().startswith("mailto:"):
-                return uri
-        return None
-
-    @property
     def normalized_list_id(self) -> str | None:
         """Return the RFC 2919 identifier inside angle brackets."""
         if not self.list_id:
@@ -409,28 +403,6 @@ class EmailHeader:
         if self.uid is None or self.uidvalidity is None or not account:
             return None
         return MessageRef(account.casefold(), self.mailbox_name, self.uidvalidity, self.uid)
-
-    @property
-    def has_compliant_one_click(self) -> bool:
-        """Whether header syntax and server/DKIM evidence permit RFC 8058 POST.
-
-        RFC 8058 requires exactly one HTTPS URI in List-Unsubscribe; mailto
-        URIs beside it are explicitly permitted (and standard practice).
-        """
-        exact_post = (self.list_unsubscribe_post or "").strip().casefold()
-        web_targets = [
-            uri
-            for uri in self.list_unsubscribe_targets
-            if uri.lower().startswith(("https://", "http://"))
-        ]
-        return (
-            self.list_unsubscribe_count == 1
-            and self.list_unsubscribe_post_count == 1
-            and exact_post == "list-unsubscribe=one-click"
-            and len(web_targets) == 1
-            and web_targets[0].lower().startswith("https://")
-            and (self.server_can_unsubscribe or self.dkim_covers_unsubscribe)
-        )
 
 
 @dataclass
@@ -577,11 +549,6 @@ class UserAction:
     heuristic_score: int | None = None
     open_rate: float | None = None
     email_count: int | None = None
-
-    @property
-    def was_correction(self) -> bool:
-        """Check if this action differed from AI recommendation."""
-        return self.ai_recommendation is not None and self.action != self.ai_recommendation
 
 
 @dataclass

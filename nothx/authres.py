@@ -7,6 +7,7 @@ present) so downstream policy can distinguish "authentication failed" from
 "we could not determine authentication".
 """
 
+import functools
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ _PROPERTY_RE = re.compile(
 _DKIM_TAG_RE = re.compile(r"(?:^|;)\s*([A-Za-z][A-Za-z0-9]*)\s*=\s*([^;]*)")
 
 
+@functools.lru_cache(maxsize=4096)
 def _normalize_domain(value: str | None) -> str | None:
     """Return a comparison-safe DNS domain, or None for invalid input."""
     if not value:
@@ -141,15 +143,6 @@ def _authserv_matches(authserv_id: str, patterns: tuple[str, ...]) -> bool:
         elif authserv_id == pattern:
             return True
     return False
-
-
-def _result_to_bool(result: str) -> bool | None:
-    result = result.lower()
-    if result == "pass":
-        return True
-    if result == "fail":
-        return False
-    return None  # none, neutral, softfail, temperror, permerror, policy, ...
 
 
 def _result_to_enum(result: str) -> AuthResult:

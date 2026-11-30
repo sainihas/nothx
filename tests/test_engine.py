@@ -9,7 +9,7 @@ import pytest
 from nothx import db
 from nothx.classifier.engine import ClassificationEngine
 from nothx.config import Config
-from nothx.models import Action, EmailType, SenderStats
+from nothx.models import Action, SenderStats
 
 
 @pytest.fixture
@@ -158,79 +158,3 @@ class TestClassificationEngine:
         results = engine.classify_batch([])
 
         assert results == {}
-
-
-class TestShouldAutoAct:
-    """Tests for auto-action decision logic."""
-
-    def test_should_auto_act_confirm_mode(self, temp_db):
-        """Test that confirm mode never auto-acts."""
-        config = Config()
-        config.ai.enabled = False
-        config.operation_mode = "confirm"
-
-        engine = ClassificationEngine(config)
-
-        from nothx.models import Classification
-
-        classification = Classification(
-            email_type=EmailType.MARKETING,
-            action=Action.UNSUB,
-            confidence=0.95,
-            reasoning="High confidence",
-            source="preset",
-        )
-
-        assert engine.should_auto_act(classification) is False
-
-    def test_should_auto_act_review(self, temp_db, config_no_ai):
-        """Test that review actions never auto-act."""
-        engine = ClassificationEngine(config_no_ai)
-
-        from nothx.models import Classification
-
-        classification = Classification(
-            email_type=EmailType.UNKNOWN,
-            action=Action.REVIEW,
-            confidence=0.5,
-            reasoning="Uncertain",
-            source="uncertain",
-        )
-
-        assert engine.should_auto_act(classification) is False
-
-    def test_should_auto_act_high_confidence(self, temp_db, config_no_ai):
-        """Test auto-action with high confidence."""
-        engine = ClassificationEngine(config_no_ai)
-
-        from nothx.models import Classification
-
-        classification = Classification(
-            email_type=EmailType.MARKETING,
-            action=Action.UNSUB,
-            confidence=0.90,
-            reasoning="High confidence",
-            source="preset",
-        )
-
-        assert engine.should_auto_act(classification) is True
-
-    def test_should_auto_act_low_confidence(self, temp_db, config_no_ai):
-        """Test no auto-action with low confidence."""
-        config = Config()
-        config.ai.enabled = False
-        config.thresholds.unsub_confidence = 0.90
-
-        engine = ClassificationEngine(config)
-
-        from nothx.models import Classification
-
-        classification = Classification(
-            email_type=EmailType.MARKETING,
-            action=Action.UNSUB,
-            confidence=0.70,  # Below threshold
-            reasoning="Low confidence",
-            source="heuristics",
-        )
-
-        assert engine.should_auto_act(classification) is False

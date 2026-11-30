@@ -9,9 +9,9 @@ on it and an honest status:
 - **tested**: property-based tests (Hypothesis) found no counterexample. This is
   evidence, not proof. Default runs use 200 examples per property; the numbers
   below are from one run with `NOTHX_INVARIANT_EXAMPLES=5000`.
-- **COUNTEREXAMPLE**: a concrete input breaks it. The test is marked
-  `xfail(strict=True)` and links here, so it turns red the day the bug is fixed
-  and the marker must come off. Nothing is fixed in this change.
+- **FIXED**: a concrete input used to break it (the counterexample is kept
+  below), the code now holds the invariant, and the counterexample is a normal
+  passing test.
 
 Tests: `tests/test_invariants_identity.py`, `tests/test_invariants_parsing.py`,
 `tests/test_invariants_policy.py`, `tests/test_invariants_network.py`,
@@ -30,21 +30,21 @@ NOTHX_INVARIANT_EXAMPLES=5000 pytest tests/test_invariants_*.py     # ~2.5 min
 |----|-----------|--------|
 | [INV-01](#inv-01) | `sender_address` is total and returns `""` or a well-formed address | tested (shape proven) |
 | [INV-02](#inv-02) | `domain` is the address suffix or `"unknown"` | proven |
-| [INV-03](#inv-03) | Every identity the scanner keeps can be stored unchanged | **COUNTEREXAMPLE** |
+| [INV-03](#inv-03) | Every identity the scanner keeps can be stored unchanged | **FIXED** |
 | [INV-04](#inv-04) | `SubscriptionIdentity.key` is injective | proven |
 | [INV-05](#inv-05) | Unsubscribe targets are clean | proven |
 | [INV-06](#inv-06) | `normalized_list_id` is a storable fixed point | tested |
 | [INV-07](#inv-07) | Aggregate counts are bounded and consistent | proven |
 | [INV-08](#inv-08) | Aggregate counts ignore message order | proven |
-| [INV-09](#inv-09) | Parsed header fields are `str` | **COUNTEREXAMPLE** |
-| [INV-10](#inv-10) | One malformed message cannot stall a mailbox | **COUNTEREXAMPLE** |
+| [INV-09](#inv-09) | Parsed header fields are `str` | **FIXED** |
+| [INV-10](#inv-10) | One malformed message cannot stall a mailbox | **FIXED** |
 | [INV-11](#inv-11) | Heuristic score in 0..100; confidence clears the threshold it crossed | proven |
 | [INV-12](#inv-12) | An executable UNSUB meets every safety precondition | proven |
 | [INV-13](#inv-13) | The action policy never escalates | proven |
-| [INV-14](#inv-14) | Automatic BLOCK needs block evidence; the policy is idempotent | **COUNTEREXAMPLE** |
+| [INV-14](#inv-14) | Automatic BLOCK needs block evidence; the policy is idempotent | **FIXED** (proven by the exhaustive check) |
 | [INV-15](#inv-15) | Single and batch classification agree | tested |
 | [INV-16](#inv-16) | Learned preferences stay in range | proven |
-| [INV-17](#inv-17) | One pattern language for rules and safety lists | **COUNTEREXAMPLE** |
+| [INV-17](#inv-17) | One pattern language for rules and safety lists | **FIXED** |
 | [INV-18](#inv-18) | Authentication-Results trust boundary | proven |
 | [INV-19](#inv-19) | DKIM alignment is same domain or subdomain | proven |
 | [INV-20](#inv-20) | Auth domain normalization is idempotent | tested |
@@ -52,16 +52,17 @@ NOTHX_INVARIANT_EXAMPLES=5000 pytest tests/test_invariants_*.py     # ~2.5 min
 | [INV-22](#inv-22) | Every connection goes to a validated address | proven |
 | [INV-23](#inv-23) | Refusal evidence means zero outbound contact | tested |
 | [INV-24](#inv-24) | Unsubscribe method discipline | tested |
-| [INV-25](#inv-25) | Confirmation requests stay on the page origin; parser is total | proven / **COUNTEREXAMPLE** (totality) |
-| [INV-26](#inv-26) | Footer candidates are bounded, safe, unique; extraction is total | tested / **COUNTEREXAMPLE** (totality) |
-| [INV-27](#inv-27) | The mailbox cursor never moves back within one UIDVALIDITY | tested / **COUNTEREXAMPLE** (API only) |
+| [INV-25](#inv-25) | Confirmation requests stay on the page origin; parser is total | proven / **FIXED** (totality) |
+| [INV-26](#inv-26) | Footer candidates are bounded, safe, unique; extraction is total | tested / **FIXED** (totality) |
+| [INV-27](#inv-27) | The mailbox cursor never moves back within one UIDVALIDITY | tested / **FIXED** (API only) |
 | [INV-28](#inv-28) | Subscription first/last seen merge monotonically | proven |
 | [INV-29](#inv-29) | A manual keep/block survives automatic upserts | tested |
-| [INV-30](#inv-30) | Config round-trips; environment secrets never reach disk | tested / **COUNTEREXAMPLE** (secrets) |
+| [INV-30](#inv-30) | Config round-trips; environment secrets never reach disk | tested / **FIXED** (secrets) |
 | [INV-31](#inv-31) | `ensure_utc` is idempotent and keeps aware instants | tested |
 
-Totals: 14 proven, 8 tested, 9 with a counterexample (4 of those are a
-secondary clause of an otherwise proven or tested invariant).
+Totals: 14 proven, 8 tested, 9 fixed after a counterexample (4 of those were a
+secondary clause of an otherwise proven or tested invariant). No invariant has
+an open counterexample.
 
 ---
 
@@ -102,7 +103,7 @@ Relied on by: `scanner._persist_headers`, which calls `upsert_subscription`
 outside any `try`; `resolution.refresh_sources`, which compares a fresh
 `subscription_identity` with the stored row.
 
-Status: **COUNTEREXAMPLE.**
+Status: **FIXED.** Counterexamples found before the fix:
 
 - `From: "x;y@example.com"` (the whole address quoted). `sender_address` strips
   the quotes and returns `x;y@example.com`; `db._normalize_identity` re-parses
@@ -114,12 +115,17 @@ Status: **COUNTEREXAMPLE.**
   character whose casefold differs from its lowercase does the same (`ſ`, `ﬁ`,
   final sigma, `µ`).
 
-Impact: the `ValueError` escapes `scan_inbox`, so `nothx` aborts for every
-account, before the mailbox cursor is saved. The message is fetched again on the
-next run, so cleanup stays broken until the message leaves the mailbox. A sender
-controls the From header, so one message is enough.
-Tests: `test_inv03_every_accepted_sender_identity_is_storable`,
-`test_inv03_one_hostile_from_header_does_not_abort_the_scan` (xfail). Plain ASCII
+Impact before the fix: the `ValueError` escaped `scan_inbox`, so `nothx`
+aborted for every account, before the mailbox cursor was saved, on every run
+until the message left the mailbox.
+
+Fix: `sender_address` returns `""` for an address whose casefold differs from
+its lowercase or that does not survive the database's re-parse, so the scanner
+leaves the message unchanged and counts it with the invalid From senders, and
+the cursor advances. Tests: `test_inv03_unstorable_sender_identities_are_left_alone`,
+`test_inv03_storable_sender_identities_are_kept`,
+`test_inv03_every_kept_sender_identity_is_storable` (header-hostile alphabet),
+`test_inv03_one_hostile_from_header_does_not_abort_the_scan`. Plain ASCII
 dot-atom addresses are tested to round-trip (5,000 cases).
 
 ### INV-04
@@ -135,7 +141,7 @@ SHA-256 of `account \0 kind \0 value`. With NUL-free parts the encoding is
 injective (split on the two NULs), UTF-8 is injective, and SHA-256 collisions
 are assumed infeasible. Every reachable component is NUL-free: addresses reject
 `ord < 33`, List-Ids are limited to an ASCII set, `kind` is a constant. The parser
-turns 8-bit bytes into U+FFFD or a `Header` object (INV-09), never a surrogate.
+turns 8-bit bytes into exact UTF-8 text or U+FFFD (INV-09), never a surrogate.
 A lone surrogate would make `key` raise `UnicodeEncodeError`; nothing reachable
 produces one today. Tested: 5,000 cases.
 
@@ -203,10 +209,11 @@ Relied on by: everything downstream. The dataclass declares these fields
 `str | None`, and `normalized_list_id`, `list_unsubscribe_targets`,
 `return_path_mismatch` and the database writes assume `str`.
 
-Status: **COUNTEREXAMPLE.** `email.message_from_bytes` uses the compat32 policy,
+Status: **FIXED.** `email.message_from_bytes` uses the compat32 policy,
 and `msg.get()` returns an `email.header.Header` object, not a `str`, when a
-header holds raw 8-bit bytes. Only `From` and `Subject` go through
-`_decode_header_value`. Minimal input: `List-Id: <caf\xe9.example.com>`.
+header holds raw 8-bit bytes. Before the fix only `From` and `Subject` went
+through `_decode_header_value`. Minimal input: `List-Id: <caf\xe9.example.com>`.
+Before the fix:
 
 - `List-Id`, `List-Unsubscribe`, `Return-Path`, `Message-ID`, `X-Mailer`,
   `Feedback-ID` keep a `Header` object. Later, `normalized_list_id` raises
@@ -216,9 +223,16 @@ header holds raw 8-bit bytes. Only `From` and `Subject` go through
 - `Precedence` and `Auto-Submitted` raise `AttributeError` inside
   `_parse_header`, which drops the message (`None`).
 
+Fix: `_parse_header` reads every header through `_header_text`. UTF-8 bytes
+(RFC 6532) decode exactly; other bytes become U+FFFD, which no identity, List-Id
+or URL check accepts. `List-Unsubscribe` and `List-Unsubscribe-Post` are
+contacted verbatim, so bytes there that are not UTF-8 make the message
+unparseable (`None`, skipped and counted by INV-10) instead of a guessed target.
 ASCII values never fail: 5,000 cases per header, and arbitrary bytes in
 `From`/`Subject`/`Date` also pass. Tests:
-`test_inv09_eight_bit_list_headers_parse_to_text` (xfail).
+`test_inv09_eight_bit_list_headers_parse_to_text`,
+`test_inv09_unsubscribe_headers_are_never_guessed`,
+`tests/test_imap_incremental.py::test_eight_bit_header_bytes_reach_the_scanner_as_text`.
 
 ### INV-10
 
@@ -230,7 +244,8 @@ Invalid senders are deliberately skipped while the cursor advances, and the CLI
 turns every UNSUB/BLOCK into review for an account with an incomplete mailbox
 (`scan_policy`).
 
-Status: **COUNTEREXAMPLE** (follows from INV-09), with the 8-bit header of INV-09:
+Status: **FIXED.** Before the fix (follows from INV-09), with the 8-bit header
+of INV-09:
 
 - `List-Id`, `List-Unsubscribe`, `Return-Path`: the scan raises
   (`TypeError`/`AttributeError`) and aborts the whole run.
@@ -240,8 +255,16 @@ Status: **COUNTEREXAMPLE** (follows from INV-09), with the 8-bit header of INV-0
   becomes "Incomplete mailbox scan; retry before applying this action", on every
   run.
 
-Tests: `test_inv10_one_malformed_message_cannot_stall_the_mailbox` (xfail); a
-clean message checkpoints (`test_inv10_clean_message_checkpoints_the_mailbox`).
+Fix: besides INV-09, the IMAP fetch loop counts a message the server delivered
+(UID and INTERNALDATE present) whose headers still cannot be parsed in
+`last_fetch_skipped_unparseable` and treats its UID as accounted for, so the
+batch stays checkpointable; the scanner adds the count to
+`skipped_invalid_senders`. Omitted UIDs, failed fetches and missing
+INTERNALDATE still leave the mailbox incomplete. Tests:
+`test_inv10_one_malformed_message_cannot_stall_the_mailbox`; a clean message
+checkpoints (`test_inv10_clean_message_checkpoints_the_mailbox`);
+`tests/test_imap_incremental.py::test_delivered_message_with_unparseable_headers_is_counted_and_checkpointable`,
+`test_non_utf8_unsubscribe_header_is_skipped_not_guessed`.
 
 ## Classification policy
 
@@ -280,7 +303,8 @@ Status: **proven.**
    `classify_batch`, the only other returns are prechecks that produce
    REVIEW/BLOCK/KEEP, `_uncertain_ai_result` (REVIEW) and the review fallback.
 2. *`_apply_action_policy` meets the postcondition for every input.* It reads
-   only: action, email type, `source == "user_rule"`,
+   only: action, email type, whether `source` or `original_source` is
+   `"user_rule"`,
    `authenticated_emails <= 0`, the truthiness of `provider_threat`,
    `phishing_emails`, `junk_emails`, `junk_keyword_emails`,
    `can_unsubscribe_emails` and `has_unsubscribe`, `open_rate >= 25`, the domain's
@@ -314,17 +338,25 @@ the policy twice equals applying it once.**
 Relied on by: the policy's own first branch (BLOCK without authentication
 becomes REVIEW).
 
-Status: **COUNTEREXAMPLE** (12 of the 73,728 cases). Minimal input: an AI
+Status: **FIXED**, checked on all 73,728 cases. Before the fix (12 of the
+73,728 cases failed), minimal input: an AI
 classification `UNSUB/MARKETING` for a sender with `authenticated_emails = 0`,
 `can_unsubscribe_emails = 1` (server `$CanUnsubscribe`), `has_unsubscribe =
 False`. The UNSUB path admits it on the `$CanUnsubscribe` verdict, finds no
 usable method, and returns BLOCK (`method_policy`). The same sender classified
 BLOCK directly would get REVIEW ("authentication is unknown"). Applying the
 policy again turns that BLOCK into REVIEW, so (b) fails as well.
-Impact: low. It needs a server `$CanUnsubscribe` keyword on a message whose
-List-Unsubscribe yields no target. Mail is suppressed locally without the
-evidence the block branch normally requires. Test:
-`test_inv14_automatic_block_always_has_block_evidence` (xfail).
+Impact was low: it needed a server `$CanUnsubscribe` keyword on a message whose
+List-Unsubscribe yields no target, and suppressed mail locally without the
+evidence the block branch requires.
+
+Fix: with no usable method and no block evidence the result is REVIEW
+(`auth_policy`, recommended action kept), for user rules too, which the earlier
+auth check already sends to review when authentication is unknown. For (b), a
+classification whose `original_source` is `user_rule` keeps the rule's
+exemptions, so a rule's own `method_policy` block is stable when the policy runs
+again. Tests: `test_inv14_automatic_block_always_has_block_evidence`,
+`test_inv14_can_unsubscribe_without_a_method_goes_to_review`.
 
 ### INV-15
 
@@ -362,16 +394,23 @@ half-life is about 21 days.
 
 Relied on by: users writing patterns once. `nothx rule` patterns go through
 `classifier.utils.matches_pattern`; `never_unsub_domains` and
-`always_confirm_domains` go through `fnmatch` (`engine._is_protected`,
-`unsubscriber._matches_domain_patterns`).
+`always_confirm_domains` went through `fnmatch` (`engine._is_protected`,
+`unsubscriber._matches_domain_patterns`, `unsubscriber._is_protected_domain`,
+the CLI's stop list).
 
-Status: **COUNTEREXAMPLE.** `matches_pattern("chase.com", "*.chase.com")` is true
-(the base domain is included by design), but
-`fnmatch("chase.com", "*.chase.com")` is false. With
-`never_unsub_domains = ["*.chase.com"]`, mail from `alerts@chase.com` is not
-protected; the same pattern as a rule would match it. The defaults (`*.gov`,
-`*bank*`, `*health*`) are unaffected. Test:
-`test_inv17_one_pattern_language_for_rules_and_safety_lists` (xfail).
+Status: **FIXED.** Before the fix, `matches_pattern("chase.com", "*.chase.com")`
+was true (the base domain is included by design), but
+`fnmatch("chase.com", "*.chase.com")` was false, so with
+`never_unsub_domains = ["*.chase.com"]` mail from `alerts@chase.com` was not
+protected.
+
+Fix: every safety-list check uses `classifier.utils.matches_safety_pattern`,
+which is the rule matcher with the old glob kept as a fallback, so protection
+only widens: a pattern such as `*.*` or `bank?.com`, which the rule matcher
+reads differently, still protects everything it did. The defaults (`*.gov`,
+`*bank*`, `*health*`) are unaffected. Tests:
+`test_inv17_one_pattern_language_for_rules_and_safety_lists`,
+`test_inv17_safety_lists_only_widen_protection`.
 
 ## Trust boundaries
 
@@ -482,13 +521,14 @@ Relied on by: `unsubscriber._execute_get`, which submits the returned request.
 
 Status: (a) **proven**: the candidate is appended only after the explicit
 `scheme == "https"`, same `(hostname, port)` and no-userinfo check (tested, 5,000
-cases). (b) **COUNTEREXAMPLE**: a form `action="https://[shop.example/u"` makes
-`urljoin` raise `ValueError: Invalid IPv6 URL`. Impact: low.
-`_execute_get`'s catch-all turns it into a "Transport failure (ValueError)" with
-outcome `retryable_failure`, so a page that did load is recorded as a transport
-problem and retried, rather than as needing the user. Test:
-`test_inv25_malformed_form_action_is_left_alone` (xfail). Arbitrary page text
-does not trigger it (5,000 cases).
+cases). (b) **FIXED**: a form `action="https://[shop.example/u"` made `urljoin`
+raise `ValueError: Invalid IPv6 URL`, which `_execute_get`'s catch-all recorded
+as a "Transport failure (ValueError)" and retried. `urljoin` and `urlsplit` are
+now inside the per-form `try`, so that form is left alone and the other forms
+on the page are still considered. Tests:
+`test_inv25_malformed_form_action_is_left_alone`,
+`test_inv25_malformed_form_action_does_not_hide_a_valid_form`. Arbitrary page
+text does not trigger it (5,000 cases).
 
 ### INV-26
 
@@ -499,12 +539,12 @@ so one bad link cannot discard the good ones.**
 Relied on by: the footer scanner and unsubscribe tier 3.
 
 Status: (a) **tested**, 5,000 cases mixing plain-text and HTML footers, forms,
-HTTP links, credential URLs and multi-recipient mailto. (b) **COUNTEREXAMPLE**:
-`_candidate` calls `urlsplit(uri)` outside a `try`, so a footer line such as
-`Unsubscribe: https://[example.com/unsubscribe` raises `ValueError`.
-`fetch_footer_candidates` catches it and returns `()`, dropping every candidate
-in that message, including valid ones. It fails closed: low impact. Test:
-`test_inv26_one_malformed_footer_link_does_not_discard_the_others` (xfail).
+HTTP links, credential URLs and multi-recipient mailto. (b) **FIXED**:
+`_candidate` called `urlsplit(uri)` outside a `try`, so a footer line such as
+`Unsubscribe: https://[example.com/unsubscribe` raised `ValueError` and
+`fetch_footer_candidates` returned `()`, dropping every candidate in that
+message. `_candidate` now rejects just that link. Test:
+`test_inv26_one_malformed_footer_link_does_not_discard_the_others`.
 
 ## Durable state
 
@@ -516,12 +556,13 @@ unchanged, unless `allow_uid_regression` is set; a changed UIDVALIDITY resets it
 Relied on by: incremental scans (`since_uid`). The function's docstring states it.
 
 Status: **tested** for every value the scanner passes (5,000 sequences mixing
-two UIDVALIDITYs). **COUNTEREXAMPLE at the API level**: `uidvalidity=None` with a
-stored UIDVALIDITY of 70 takes the "UIDVALIDITY changed" branch
-(`70 IS NOT NULL`) and rewinds `last_uid` to the supplied value, while `COALESCE`
-keeps 70 stored. Unreachable today: the only caller (`scan_inbox`) checkpoints
-only batches with a known UIDVALIDITY. Test:
-`test_inv27_unknown_uidvalidity_does_not_rewind_the_cursor` (xfail).
+two UIDVALIDITYs). **FIXED at the API level**: `uidvalidity=None` with a stored
+UIDVALIDITY of 70 took the "UIDVALIDITY changed" branch (`70 IS NOT NULL`) and
+rewound `last_uid` to the supplied value, while `COALESCE` kept 70 stored. It was
+unreachable from `scan_inbox`. The reset branch now requires a known new
+UIDVALIDITY, so `None` follows the monotonic rule (an explicit
+`allow_uid_regression` still regresses). Test:
+`test_inv27_unknown_uidvalidity_does_not_rewind_the_cursor`.
 
 ### INV-28
 
@@ -557,13 +598,17 @@ keep/block/unsub/review).
 Relied on by: every `config` subcommand. The comment on (b) in `Config.load`:
 "This allows secure deployment without storing secrets in config files."
 
-Status: (a) **tested**, 1,250 configs. (b) **COUNTEREXAMPLE**: `Config.load()`
-copies `ANTHROPIC_API_KEY`/`NOTHX_API_KEY` (and the OpenAI and Gemini variables
-for those providers) into `config.ai.api_key`, and the next `save()` persists it.
-For example, with the key exported, `nothx config --ai off` (or `--mode`,
-`--cleanup`, ...) writes it to `~/.nothx/config.json`.
-`NOTHX_MICROSOFT_CLIENT_ID` is persisted the same way (not a secret). Test:
-`test_inv30_environment_secrets_are_never_written_to_disk` (xfail).
+Status: (a) **tested**, 1,250 configs. (b) **FIXED**: `Config.load()` copies
+`ANTHROPIC_API_KEY`/`NOTHX_API_KEY` (and the OpenAI and Gemini variables for
+those providers) into `config.ai.api_key`, and before the fix the next `save()`
+persisted it, e.g. `nothx config --ai off` wrote it to `~/.nothx/config.json`.
+`load()` now remembers the environment key and the key the file held, and
+`save()` writes the file's key back while the in-memory key is still the
+environment's. A key already in the file stays; a key the user enters or clears
+is saved. `NOTHX_MICROSOFT_CLIENT_ID` (not a secret) is still persisted as
+before. Tests: `test_inv30_environment_secrets_are_never_written_to_disk`
+(all five variables), `test_inv30_file_key_stays_when_the_environment_overrides_it`,
+`test_inv30_a_key_the_user_enters_is_saved_despite_the_environment`.
 
 ### INV-31
 

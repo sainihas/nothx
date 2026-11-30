@@ -15,6 +15,7 @@ import os
 import re
 import sqlite3
 import threading
+import weakref
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -42,12 +43,116 @@ def get_connection() -> sqlite3.Connection:
     account scans coexist without silently losing writes.
     """
     db_path = get_db_path()
-    conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1_000)
+    conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1_000, factory=_PoolConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+class _PoolConnection(sqlite3.Connection):
+    """A connection that lets the idle pool prove it is clean before reuse.
+
+    It remembers the cursors it hands out so check-in can close them; an
+    unfinished ``SELECT`` would otherwise keep its read snapshot alive on the
+    next borrower. Calls that install per-connection state check-in cannot see
+    or undo mark the connection as not reusable.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.pool_cursors: weakref.WeakSet[sqlite3.Cursor] = weakref.WeakSet()
+        self.pool_tainted = False
+
+    def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        cursor = super().cursor(*args, **kwargs)
+        self.pool_cursors.add(cursor)
+        return cursor
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self.cursor().execute(*args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> Any:
+        return self.cursor().executemany(*args, **kwargs)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> Any:
+        return self.cursor().executescript(*args, **kwargs)
+
+
+def _tainting(name: str) -> Any:
+    original = getattr(sqlite3.Connection, name)
+
+    def method(self: _PoolConnection, *args: Any, **kwargs: Any) -> Any:
+        self.pool_tainted = True
+        return original(self, *args, **kwargs)
+
+    method.__name__ = name
+    return method
+
+
+for _name in (
+    "create_function",
+    "create_aggregate",
+    "create_window_function",
+    "create_collation",
+    "set_authorizer",
+    "set_progress_handler",
+    "set_trace_callback",
+    "enable_load_extension",
+    "load_extension",
+    "setlimit",
+    "setconfig",
+):
+    if hasattr(sqlite3.Connection, _name):
+        setattr(_PoolConnection, _name, _tainting(_name))
+
+
+# Connection state get_connection establishes: temp objects, attached
+# databases, then the connection-local PRAGMAs a borrower could change.
+_CLEAN_STATE_SQL = """
+SELECT (SELECT count(*) FROM temp.sqlite_master),
+       (SELECT count(*) FROM pragma_database_list WHERE name NOT IN ('main', 'temp')),
+       (SELECT foreign_keys FROM pragma_foreign_keys),
+       (SELECT timeout FROM pragma_busy_timeout),
+       (SELECT query_only FROM pragma_query_only),
+       (SELECT recursive_triggers FROM pragma_recursive_triggers)
+"""
+_CLEAN_STATE = (0, 0, 1, BUSY_TIMEOUT_MS, 0, 0)
+# Python 3.12 added Connection.autocommit; this is its default.
+_LEGACY_TRANSACTION_CONTROL = getattr(sqlite3, "LEGACY_TRANSACTION_CONTROL", -1)
+
+
+def _reset_for_reuse(conn: _PoolConnection) -> bool:
+    """Return the connection to the state get_connection created, or report it can't be."""
+    for cursor in list(conn.pool_cursors):
+        cursor.close()
+    conn.pool_cursors.clear()
+    if (
+        conn.pool_tainted
+        or conn.in_transaction
+        or conn.isolation_level != ""
+        or getattr(conn, "autocommit", _LEGACY_TRANSACTION_CONTROL) != _LEGACY_TRANSACTION_CONTROL
+    ):
+        return False
+    conn.row_factory = sqlite3.Row
+    conn.text_factory = str
+    cursor = sqlite3.Connection.execute(conn, _CLEAN_STATE_SQL)
+    try:
+        state = cursor.fetchone()
+    finally:
+        cursor.close()
+    return tuple(state) == _CLEAN_STATE
+
+
+class _ConnectionList(list[sqlite3.Connection]):
+    def __del__(self) -> None:
+        # A thread's idle connections are dropped with its thread-local state.
+        for conn in self:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
 
 
 class _IdleConnections(threading.local):
@@ -57,12 +162,13 @@ class _IdleConnections(threading.local):
     SQLite checkpoint and delete the WAL; a scan opens thousands. Each
     ``get_db`` still gets its own connection with a fresh transaction, as
     before. A connection is only reused after it committed or rolled back
-    cleanly, and only while the database path still names the same file.
+    cleanly, its cursors are closed and its state matches a fresh one, and
+    only while the database path still names the same file.
     """
 
     def __init__(self) -> None:
         self.key: tuple[str, int, int] | None = None
-        self.connections: list[sqlite3.Connection] = []
+        self.connections = _ConnectionList()
 
 
 _IDLE_LIMIT = 4
@@ -78,12 +184,13 @@ def _file_key(db_path: Path | str) -> tuple[str, int, int] | None:
 
 
 def _discard_idle(idle: _IdleConnections) -> None:
-    connections, idle.connections, idle.key = idle.connections, [], None
+    connections, idle.connections, idle.key = idle.connections, _ConnectionList(), None
     for conn in connections:
         try:
             conn.close()
         except sqlite3.Error:
             pass
+    connections.clear()
 
 
 def _checkout_connection() -> tuple[sqlite3.Connection, Path | str]:
@@ -96,10 +203,14 @@ def _checkout_connection() -> tuple[sqlite3.Connection, Path | str]:
     return get_connection(), db_path
 
 
-def _checkin_connection(conn: sqlite3.Connection, db_path: Path | str) -> None:
+def _checkin_connection(conn: _PoolConnection, db_path: Path | str) -> None:
     idle = _idle
-    key = _file_key(db_path)
-    if conn.in_transaction or key is None or len(idle.connections) >= _IDLE_LIMIT:
+    try:
+        clean = _reset_for_reuse(conn)
+    except sqlite3.Error:
+        clean = False
+    key = _file_key(db_path) if clean else None
+    if key is None or len(idle.connections) >= _IDLE_LIMIT:
         conn.close()
         return
     if idle.key != key:
@@ -112,14 +223,23 @@ def _checkin_connection(conn: sqlite3.Connection, db_path: Path | str) -> None:
 def _close_idle_connections() -> None:
     """Close this thread's idle connections so SQLite checkpoints the WAL at exit.
 
-    Other threads' idle connections close with their thread-local storage.
+    Other threads' idle connections close when their thread ends.
     """
     _discard_idle(_idle)
 
 
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
-    """Context manager for database connections."""
+    """Context manager for database connections.
+
+    Commits on success and rolls back on error. The connection may come from
+    and return to a per-thread idle pool, so nothing obtained from it may
+    outlive the ``with`` block: fetch every row inside it, because its cursors
+    are closed on exit. Changes to connection settings (factories, PRAGMAs,
+    temp tables, attached databases, registered functions) never leak to the
+    next borrower: factories are reset, and a connection whose other state
+    differs from a fresh one is closed instead of reused.
+    """
     active = _metadata_connection.get()
     if active is not None:
         yield active
@@ -135,7 +255,7 @@ def get_db() -> Iterator[sqlite3.Connection]:
         reusable = True
         raise
     finally:
-        if reusable and type(conn) is sqlite3.Connection:
+        if reusable and type(conn) is _PoolConnection:
             _checkin_connection(conn, db_path)
         else:
             conn.close()

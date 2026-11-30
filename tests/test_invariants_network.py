@@ -10,7 +10,6 @@ from datetime import timedelta
 from email.message import Message
 from unittest.mock import patch
 
-import pytest
 from hypothesis import event, example, given
 from hypothesis import strategies as st
 
@@ -27,7 +26,7 @@ from nothx.models import (
     UnsubResult,
 )
 
-from .invariant_support import FIXED_DATE, PROPERTY, doc
+from .invariant_support import FIXED_DATE, PROPERTY
 
 # INV-18 -----------------------------------------------------------------------
 
@@ -429,7 +428,6 @@ def test_inv25_confirmation_parser_is_total(body: str, page: str) -> None:
     confirmation_request(body, page)
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-25"), raises=ValueError)
 def test_inv25_malformed_form_action_is_left_alone() -> None:
     body = (
         "<p>Unsubscribe from this list</p>"
@@ -437,6 +435,20 @@ def test_inv25_malformed_form_action_is_left_alone() -> None:
         '<button type="submit">Unsubscribe</button></form>'
     )
     assert confirmation_request(body, "https://shop.example/page") is None
+
+
+def test_inv25_malformed_form_action_does_not_hide_a_valid_form() -> None:
+    body = (
+        "<p>Unsubscribe from this list</p>"
+        '<form action="https://[shop.example/u" method="post">'
+        '<button type="submit">Unsubscribe</button></form>'
+        '<form action="/confirm" method="post">'
+        '<input type="hidden" name="t" value="1">'
+        '<button type="submit">Unsubscribe</button></form>'
+    )
+    request = confirmation_request(body, "https://shop.example/page")
+    assert request is not None
+    assert request[:2] == ("https://shop.example/confirm", "POST")
 
 
 # INV-26 -----------------------------------------------------------------------
@@ -475,7 +487,6 @@ def test_inv26_footer_candidates_are_bounded_safe_and_unique(text, content_type,
             assert "@" not in safefetch.urllib.parse.urlsplit(uri).netloc
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-26"), raises=ValueError)
 def test_inv26_one_malformed_footer_link_does_not_discard_the_others() -> None:
     text = (
         "Unsubscribe: https://example.com/unsubscribe?id=1\n"

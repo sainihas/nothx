@@ -17,9 +17,9 @@ from nothx.config import AccountConfig, Config
 from nothx.imap import IMAPConnection
 from nothx.mailbox import MailboxDiscovery
 from nothx.models import EmailHeader
-from nothx.scanner import scan_inbox
+from nothx.scanner import ScanResult, scan_inbox
 
-from .invariant_support import PROPERTY, doc, isolated_state
+from .invariant_support import PROPERTY, isolated_state
 
 __all__ = ["isolated_state"]
 
@@ -94,23 +94,35 @@ def test_inv09_eight_bit_header_bytes_parse_to_text(name: bytes) -> None:
     assert_well_typed(parse(raw_message({name: b"<" + EIGHT_BIT + b"@example.com>"})))
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-09"))
 @pytest.mark.parametrize(
     "name",
     [
         b"List-Id",
-        b"List-Unsubscribe",
         b"Return-Path",
         b"Message-ID",
         b"Precedence",
+        b"Auto-Submitted",
         b"X-Mailer",
         b"Feedback-ID",
+        b"Authentication-Results",
+        b"DKIM-Signature",
+        b"X-MS-Exchange-Organization-AuthSource",
     ],
 )
 def test_inv09_eight_bit_list_headers_parse_to_text(name: bytes) -> None:
     header = parse(raw_message({name: b"<" + EIGHT_BIT + b".example.com>"}))
     assert header is not None, "the message was dropped as unparseable"
     assert_well_typed(header)
+
+
+@pytest.mark.parametrize("name", [b"List-Unsubscribe", b"List-Unsubscribe-Post"])
+def test_inv09_unsubscribe_headers_are_never_guessed(name: bytes) -> None:
+    # Contacted verbatim, so bytes that are not UTF-8 make the message unparseable
+    # (skipped and counted by the fetch loop) rather than a lossy target.
+    assert parse(raw_message({name: b"<https://" + EIGHT_BIT + b".example.com/u>"})) is None
+    utf8 = parse(raw_message({name: b"<https://caf\xc3\xa9.example.com/u>"}))
+    assert utf8 is not None
+    assert_well_typed(utf8)
 
 
 HEADER_BYTES = st.binary(max_size=40).filter(lambda b: b"\r" not in b and b"\n" not in b)
@@ -134,7 +146,7 @@ def test_inv09_ascii_list_headers_never_crash_the_parser(name: bytes, value: str
 # INV-10 -----------------------------------------------------------------------
 
 
-def _scan_with(raw: bytes) -> None:
+def _scan_with(raw: bytes) -> ScanResult:
     parsed = parse(raw)
     conn = MagicMock()
     conn.__enter__.return_value = conn
@@ -149,8 +161,10 @@ def _scan_with(raw: bytes) -> None:
             parsed.uidvalidity = 70
             parsed.uid = 1
             headers.append(parsed)
-        # The production fetch loop reports a dropped message as incomplete.
-        conn.last_fetch_complete = parsed is not None
+        # The production fetch loop counts a delivered but unparseable message
+        # and still reports the batch complete.
+        conn.last_fetch_complete = True
+        conn.last_fetch_skipped_unparseable = 0 if parsed is not None else 1
         conn.last_fetch_uidvalidity = 70
         conn.last_fetch_highest_uid = 1
         return iter(headers)
@@ -158,7 +172,7 @@ def _scan_with(raw: bytes) -> None:
     conn.fetch_marketing_emails.side_effect = fetch
     config = Config(scan_junk=False, accounts={"main": AccountConfig("gmail", "me@example.com")})
     with patch("nothx.scanner.IMAPConnection", return_value=conn):
-        scan_inbox(config)
+        return scan_inbox(config)
 
 
 def test_inv10_clean_message_checkpoints_the_mailbox(isolated_state: Path) -> None:
@@ -167,7 +181,6 @@ def test_inv10_clean_message_checkpoints_the_mailbox(isolated_state: Path) -> No
     assert db.get_mailbox_state("me@example.com", "INBOX")["last_uid"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-10"))
 @pytest.mark.parametrize(
     "name", [b"List-Id", b"List-Unsubscribe", b"Return-Path", b"Message-ID", b"Precedence"]
 )
@@ -175,6 +188,7 @@ def test_inv10_one_malformed_message_cannot_stall_the_mailbox(
     isolated_state: Path, name: bytes
 ) -> None:
     del isolated_state
-    _scan_with(raw_message({name: b"<" + EIGHT_BIT + b".example.com>"}))
+    result = _scan_with(raw_message({name: b"<" + EIGHT_BIT + b".example.com>"}))
     state = db.get_mailbox_state("me@example.com", "INBOX")
     assert state is not None and state["last_uid"] == 1
+    assert result.skipped_invalid_senders == (1 if name == b"List-Unsubscribe" else 0)

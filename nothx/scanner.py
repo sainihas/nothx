@@ -561,6 +561,9 @@ def scan_inbox(
                             ),
                         )
                         fetched_headers = list(fetched)
+                        skipped_value = getattr(conn, "last_fetch_skipped_unparseable", 0)
+                        if type(skipped_value) is int and skipped_value > 0:
+                            skipped_invalid_senders += skipped_value
                         headers = []
                         for header in fetched_headers:
                             if not header.sender_address:

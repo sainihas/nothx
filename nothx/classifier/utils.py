@@ -49,3 +49,13 @@ def matches_pattern(value: str, pattern: str) -> bool:
         return fnmatch.fnmatch(value, pattern)
 
     return False
+
+
+def matches_safety_pattern(value: str, pattern: str) -> bool:
+    """Match a ``never_unsub_domains``/``always_confirm_domains`` pattern.
+
+    Uses the rule matcher, so ``*.securebrand.example`` also covers ``securebrand.example``. The
+    plain glob these lists used before is kept as a fallback, so a pattern never
+    protects fewer domains than it did (``*.*``, ``bank?.com``).
+    """
+    return matches_pattern(value, pattern) or fnmatch.fnmatch(value.casefold(), pattern.casefold())

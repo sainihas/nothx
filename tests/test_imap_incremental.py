@@ -99,12 +99,50 @@ def test_failed_fetch_batch_is_never_checkpointable() -> None:
     assert imap.last_fetch_complete is False
 
 
-def test_requested_uid_without_valid_parsed_header_is_never_checkpointable() -> None:
+def test_delivered_message_with_unparseable_headers_is_counted_and_checkpointable() -> None:
+    # Like an invalid From: the message stays unchanged and is counted, and the
+    # cursor advances so one hostile message cannot stall the mailbox forever.
     imap = connection(HeaderClient())
     imap._parse_header = lambda _message, _seen: None  # type: ignore[method-assign]
 
     assert list(imap.fetch_marketing_emails()) == []
-    assert imap.last_fetch_complete is False
+    assert imap.last_fetch_skipped_unparseable == 3
+    assert imap.last_fetch_complete is True
+
+
+def test_unparseable_count_resets_on_each_fetch() -> None:
+    imap = connection(HeaderClient())
+    imap.last_fetch_skipped_unparseable = 5
+
+    assert len(list(imap.fetch_marketing_emails())) == 3
+    assert imap.last_fetch_skipped_unparseable == 0
+    assert imap.last_fetch_complete is True
+
+
+def test_eight_bit_header_bytes_reach_the_scanner_as_text() -> None:
+    client = HeaderClient()
+    eight_bit = (
+        b"List-Id: <caf\xe9.example.com>\r\n"
+        b"List-Unsubscribe: <https://example.com/u?caf\xc3\xa9>\r\n"
+        b"Precedence: bulk\xe9\r\n"
+        b"Auto-Submitted: auto-generated\xe9\r\n"
+        b"X-Mailer: Caf\xc3\xa9 Mailer\r\n"
+    )
+    client.headers_by_uid = {"11": eight_bit + RAW_HEADER}
+    imap = connection(client)
+
+    headers = {header.uid: header for header in imap.fetch_marketing_emails()}
+
+    assert set(headers) == {10, 11, 12}
+    header = headers[11]
+    assert header.list_id == "<caf\ufffd.example.com>"
+    assert header.normalized_list_id is None
+    assert header.list_unsubscribe == "<https://example.com/u?café>"
+    assert header.precedence == "bulk\ufffd"
+    assert header.auto_submitted == "auto-generated\ufffd"
+    assert header.x_mailer == "Café Mailer"
+    assert imap.last_fetch_skipped_unparseable == 0
+    assert imap.last_fetch_complete is True
 
 
 def test_internaldate_not_sender_date_controls_delivery_time() -> None:
@@ -248,3 +286,15 @@ def test_interrupted_scan_keeps_read_headers_without_checkpointing_or_reusing_so
     assert imap.last_fetch_complete is False
     assert imap.last_fetch_selected == 101
     assert progress == [(0, 101), (100, 101)]
+
+
+def test_non_utf8_unsubscribe_header_is_skipped_not_guessed() -> None:
+    client = HeaderClient()
+    client.headers_by_uid = {
+        "11": b"List-Unsubscribe: <https://example.com/u?caf\xe9>\r\n" + RAW_HEADER
+    }
+    imap = connection(client)
+
+    assert [header.uid for header in imap.fetch_marketing_emails()] == [10, 12]
+    assert imap.last_fetch_skipped_unparseable == 1
+    assert imap.last_fetch_complete is True

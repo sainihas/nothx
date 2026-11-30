@@ -1,5 +1,6 @@
 """Classification policy invariants (docs/invariants.md, INV-11..17)."""
 
+import fnmatch
 import itertools
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,11 +14,12 @@ from nothx import db
 from nothx.classifier.engine import ClassificationEngine
 from nothx.classifier.heuristics import HeuristicScorer
 from nothx.classifier.learner import PreferenceLearner
-from nothx.classifier.utils import matches_pattern
-from nothx.config import Config, ScoringConfig, ThresholdConfig
+from nothx.classifier.utils import matches_pattern, matches_safety_pattern
+from nothx.config import Config, SafetyConfig, ScoringConfig, ThresholdConfig
 from nothx.models import Action, Classification, EmailType, SenderStats, UserAction
+from nothx.unsubscriber import _is_protected_domain, _matches_domain_patterns
 
-from .invariant_support import EXAMPLES, PROPERTY, doc, isolated_state
+from .invariant_support import EXAMPLES, PROPERTY, isolated_state
 
 __all__ = ["isolated_state"]
 
@@ -231,7 +233,6 @@ def test_inv12_inv13_action_policy_exhaustive(isolated_state: Path) -> None:
             assert result.email_type not in GUARDED_TYPES, values
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-14"))
 def test_inv14_automatic_block_always_has_block_evidence(isolated_state: Path) -> None:
     del isolated_state
     engines = _engines()
@@ -242,6 +243,29 @@ def test_inv14_automatic_block_always_has_block_evidence(isolated_state: Path) -
             assert has_block_evidence(sender), values
         again = engine._apply_action_policy(sender, result)
         assert again.action is result.action, values
+
+
+def test_inv14_can_unsubscribe_without_a_method_goes_to_review(isolated_state: Path) -> None:
+    del isolated_state
+    engine = ClassificationEngine(engine_config())
+    sender = SenderStats(
+        domain=PLAIN,
+        total_emails=4,
+        authenticated_emails=0,
+        can_unsubscribe_emails=1,
+        has_unsubscribe=False,
+    )
+    for source in ("ai", "user_rule"):
+        given_class = Classification(EmailType.MARKETING, Action.UNSUB, 0.9, "r", source)
+        result = engine._apply_action_policy(sender, given_class)
+        assert result.action is Action.REVIEW
+        assert result.recommended_action is Action.UNSUB
+
+    authenticated = SenderStats(domain=PLAIN, total_emails=4, seen_emails=1, authenticated_emails=1)
+    rule = Classification(EmailType.MARKETING, Action.UNSUB, 0.9, "r", "user_rule")
+    blocked = engine._apply_action_policy(authenticated, rule)
+    assert blocked.action is Action.BLOCK and blocked.source == "method_policy"
+    assert engine._apply_action_policy(authenticated, blocked) == blocked
 
 
 # INV-15 -----------------------------------------------------------------------
@@ -328,11 +352,63 @@ def test_inv16_learned_preferences_stay_in_range(
 # INV-17 -----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason=doc("inv-17"))
 def test_inv17_one_pattern_language_for_rules_and_safety_lists(isolated_state: Path) -> None:
     del isolated_state
-    domain, pattern = "chase.com", "*.chase.com"
+    domain, pattern = "securebrand.example", "*.securebrand.example"
     config = engine_config()
     config.safety.never_unsub_domains = [pattern]
     engine = ClassificationEngine(config)
     assert engine._is_protected(domain) == matches_pattern(domain, pattern)
+    config.safety.never_unsub_domains = []
+    config.safety.always_confirm_domains = [pattern]
+    assert ClassificationEngine(config)._always_confirm(domain)
+    assert _matches_domain_patterns(domain, [pattern])
+    assert _is_protected_domain(domain, SafetyConfig(never_unsub_domains=[pattern]))
+
+
+SAFETY_PATTERN = st.text(st.sampled_from(list("abc.*?[]!-")), max_size=8)
+SAFETY_DOMAIN = st.text(st.sampled_from(list("abc.-")), min_size=1, max_size=10)
+
+
+@PROPERTY
+@given(SAFETY_DOMAIN, SAFETY_PATTERN)
+def test_inv17_safety_lists_only_widen_protection(domain: str, pattern: str) -> None:
+    if matches_pattern(domain, pattern) or fnmatch.fnmatch(domain, pattern):
+        assert matches_safety_pattern(domain, pattern)
+    else:
+        assert not matches_safety_pattern(domain, pattern)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "auth", "expected"),
+    [
+        ({"junk_keyword_emails": 1}, {"authenticated_emails": 4, "dmarc_pass": True}, "review"),
+        ({"phishing_emails": 1}, {"authenticated_emails": 4}, "review"),
+        ({"provider_threat": True}, {}, "review"),  # unknown authentication is not a failure
+        ({"junk_keyword_emails": 1}, {"authenticated_emails": 0, "dmarc_pass": False}, "block"),
+        ({"phishing_emails": 1}, {"authenticated_emails": 0, "spf_pass": False}, "block"),
+        ({"junk_emails": 1}, {"authentication_failed_emails": 4}, "block"),
+        # Some deliveries authenticated: mixed failures are not spoof evidence.
+        (
+            {"junk_keyword_emails": 1},
+            {"authenticated_emails": 2, "authentication_failed_emails": 2, "dkim_pass": False},
+            "review",
+        ),
+    ],
+)
+def test_provider_junk_from_a_protected_sender_needs_failed_auth_to_block(
+    isolated_state: Path, evidence: dict, auth: dict, expected: str
+) -> None:
+    del isolated_state
+    config = engine_config()
+    config.safety.never_unsub_domains = ["*bank*", "*.securebrand.example"]
+    engine = ClassificationEngine(config)
+    for domain in ("alerts.mybank.example", "securebrand.example", "news.example.com"):
+        sender = SenderStats(domain=domain, total_emails=4, **evidence, **auth)
+        single = engine.classify(sender, persist=False)
+        batch = engine.classify_batch([sender])[sender.classification_key]
+        want = Action.BLOCK if domain == "news.example.com" else Action(expected)
+        assert single.action is want, (domain, single)
+        assert batch.action is want, (domain, batch)
+        if want is Action.REVIEW:
+            assert single.recommended_action is Action.BLOCK

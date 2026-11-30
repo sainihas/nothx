@@ -1,6 +1,5 @@
 """Classification engine that orchestrates all layers."""
 
-import fnmatch
 import logging
 import re
 from collections.abc import Callable
@@ -21,6 +20,7 @@ from .heuristics import (
 )
 from .patterns import PatternMatcher
 from .rules import RulesMatcher
+from .utils import matches_safety_pattern
 
 THOROUGH_AI_CONFIDENCE = 0.6
 SECURITY_SUBJECT_PATTERN = re.compile(
@@ -29,6 +29,37 @@ SECURITY_SUBJECT_PATTERN = re.compile(
 THOROUGH_UNLISTED_AI_CONFIDENCE = 0.75
 
 logger = logging.getLogger("nothx.classifier.engine")
+
+
+def fails_authentication(sender: SenderStats) -> bool:
+    """Trusted authentication evidence says this identity is spoofed.
+
+    Every delivery strongly failed, or none authenticated and the aggregate
+    DMARC, DKIM or SPF verdict is a failure. Mixed groups (some deliveries
+    authenticated) are not spoof evidence.
+    """
+    if sender.authentication_failed_emails >= sender.total_emails > 0:
+        return True
+    return sender.authenticated_emails <= 0 and (
+        sender.dmarc_pass is False or sender.dkim_pass is False or sender.spf_pass is False
+    )
+
+
+def protected_threat_needs_review(sender: SenderStats, config: Config) -> bool:
+    """A provider junk/phishing verdict alone must not block a protected sender.
+
+    Protected means ``never_unsub_domains`` or ``always_confirm_domains`` (the
+    defaults cover ``*.gov``, ``*bank*``, ``*health*``) matches the From domain
+    or the List-Id. Failed authentication still allows a block, as a spoof.
+    """
+    values = [sender.domain]
+    if sender.identity_kind == "list_id" and sender.identity_value:
+        values.append(sender.identity_value)
+    patterns = [*config.safety.never_unsub_domains, *config.safety.always_confirm_domains]
+    protected = any(
+        matches_safety_pattern(value, pattern) for value in values for pattern in patterns
+    )
+    return protected and not fails_authentication(sender)
 
 
 class ClassificationEngine:
@@ -225,6 +256,25 @@ class ClassificationEngine:
 
     def _threat_precheck(self, sender: SenderStats) -> Classification | None:
         """Short-circuit provider-vetted junk/phishing without contacting it."""
+        result = self._provider_threat_verdict(sender)
+        if (
+            result is not None
+            and result.action is Action.BLOCK
+            and protected_threat_needs_review(sender, self.config)
+        ):
+            return Classification(
+                email_type=EmailType.UNKNOWN,
+                action=Action.REVIEW,
+                confidence=0.5,
+                reasoning=f"{result.reasoning}; the sender is protected and authentication "
+                "did not fail, so review before blocking",
+                source="safety_policy",
+                recommended_action=Action.BLOCK,
+                original_source=result.source,
+            )
+        return result
+
+    def _provider_threat_verdict(self, sender: SenderStats) -> Classification | None:
         if sender.has_threat_conflict:
             return Classification(
                 email_type=EmailType.UNKNOWN,
@@ -375,14 +425,14 @@ class ClassificationEngine:
     def _is_protected(self, domain: str) -> bool:
         value = domain.casefold()
         return any(
-            fnmatch.fnmatch(value, pattern.casefold())
+            matches_safety_pattern(value, pattern)
             for pattern in self.config.safety.never_unsub_domains
         )
 
     def _always_confirm(self, domain: str) -> bool:
         value = domain.casefold()
         return any(
-            fnmatch.fnmatch(value, pattern.casefold())
+            matches_safety_pattern(value, pattern)
             for pattern in self.config.safety.always_confirm_domains
         )
 
@@ -405,18 +455,27 @@ class ClassificationEngine:
             )
         )
 
+    @staticmethod
+    def _has_block_evidence(sender: SenderStats) -> bool:
+        return bool(
+            sender.authenticated_emails > 0
+            or sender.provider_threat
+            or sender.phishing_emails
+            or sender.junk_emails
+            or sender.junk_keyword_emails
+        )
+
     def _apply_action_policy(
         self, sender: SenderStats, classification: Classification
     ) -> Classification:
         """Turn a content preference into a safe executable disposition."""
+        # A user rule stays authoritative when its own policy outcome (a local
+        # block for a rule with no unsubscribe method) passes through again.
+        user_rule = "user_rule" in (classification.source, classification.original_source)
         if (
             classification.action is Action.BLOCK
-            and classification.source != "user_rule"
-            and sender.authenticated_emails <= 0
-            and not sender.provider_threat
-            and not sender.phishing_emails
-            and not sender.junk_emails
-            and not sender.junk_keyword_emails
+            and not user_rule
+            and not self._has_block_evidence(sender)
         ):
             return Classification(
                 email_type=classification.email_type,
@@ -429,7 +488,7 @@ class ClassificationEngine:
             )
         if (
             classification.action is Action.KEEP
-            and classification.source != "user_rule"
+            and not user_rule
             and classification.email_type in (EmailType.TRANSACTIONAL, EmailType.SECURITY)
             and sender.authenticated_emails <= 0
         ):
@@ -444,7 +503,7 @@ class ClassificationEngine:
             )
         if (
             classification.action is Action.BLOCK
-            and classification.source != "user_rule"
+            and not user_rule
             and (
                 classification.email_type in (EmailType.TRANSACTIONAL, EmailType.SECURITY)
                 or self._is_protected(sender.domain)
@@ -461,7 +520,7 @@ class ClassificationEngine:
                 original_source=classification.original_source or classification.source,
             )
         if (
-            classification.source != "user_rule"
+            not user_rule
             and classification.action in (Action.UNSUB, Action.BLOCK)
             and (
                 classification.email_type is EmailType.COLD_OUTREACH
@@ -515,6 +574,21 @@ class ClassificationEngine:
                 original_source=classification.original_source or classification.source,
             )
         if not sender.has_unsubscribe:
+            if not self._has_block_evidence(sender):
+                # Admitted on the server's $CanUnsubscribe alone: that is
+                # unsubscribe evidence, not the evidence a local block needs.
+                # This holds for user rules too, which the auth check above
+                # already sends to review when authentication is unknown.
+                return Classification(
+                    email_type=classification.email_type,
+                    action=Action.REVIEW,
+                    confidence=classification.confidence,
+                    reasoning=f"{classification.reasoning}; no safe unsubscribe method "
+                    "and authentication is unknown",
+                    source="auth_policy",
+                    recommended_action=classification.recommended_action or classification.action,
+                    original_source=classification.original_source or classification.source,
+                )
             return Classification(
                 email_type=classification.email_type,
                 action=Action.BLOCK,

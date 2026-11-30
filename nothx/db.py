@@ -1283,7 +1283,8 @@ def upsert_mailbox_state(
 
     Cursors are monotonic while UIDVALIDITY is unchanged.  A changed
     UIDVALIDITY starts a new UID namespace and safely resets the cursor to the
-    supplied value.  Explicit full rescans can opt into UID regression.
+    supplied value; an unknown (``None``) UIDVALIDITY is not a change and never
+    moves the cursor back.  Explicit full rescans can opt into UID regression.
     """
     account = _validate_nonempty(account, "account", 320)
     mailbox = _validate_nonempty(mailbox, "mailbox", 1_024)
@@ -1308,7 +1309,8 @@ def upsert_mailbox_state(
             ON CONFLICT(account, mailbox) DO UPDATE SET
                 mailbox_role = excluded.mailbox_role,
                 last_uid = CASE
-                    WHEN mailbox_state.uidvalidity IS NOT excluded.uidvalidity
+                    WHEN excluded.uidvalidity IS NOT NULL
+                        AND mailbox_state.uidvalidity IS NOT excluded.uidvalidity
                         THEN excluded.last_uid
                     WHEN ? = 1 THEN excluded.last_uid
                     WHEN excluded.last_uid > mailbox_state.last_uid THEN excluded.last_uid

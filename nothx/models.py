@@ -1,6 +1,7 @@
 """Data models for nothx."""
 
 import email.utils
+import functools
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -15,6 +16,51 @@ _UNSUB_TARGET_RE = re.compile(r"<([^>]*)>")
 
 _ALLOWED_UNSUB_SCHEMES = ("https://", "http://", "mailto:")
 _LIST_ID_RE = re.compile(r"^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~.]{1,255}$")
+
+
+@functools.lru_cache(maxsize=16384)
+def _sender_address(sender: str | None) -> str:
+    """Extract the addr-spec from a From header value, or '' if invalid.
+
+    A pure function of the header string; scans read the same From values
+    hundreds of thousands of times, so results are memoized.
+    """
+    try:
+        sender = sender or ""
+        if "\r" in sender or "\n" in sender:
+            if re.search(r"\r(?!\n)|\n(?![ \t])", sender):
+                return ""
+            unfolded = re.sub(r"\r?\n[ \t]+", " ", sender)
+            parsed = HeaderRegistry()("From", unfolded)
+            if (
+                not isinstance(parsed, AddressHeader)
+                or parsed.defects
+                or len(parsed.addresses) != 1
+            ):
+                return ""
+            addr = parsed.addresses[0].addr_spec
+        else:
+            _, addr = email.utils.parseaddr(sender)
+            if not addr:
+                match = re.search(r"<([^>]*)>", sender)
+                if match:
+                    _, addr = email.utils.parseaddr(match.group(1))
+    except (TypeError, AttributeError, ValueError, HeaderParseError, IndexError):
+        return ""
+    addr = addr.lower().strip()
+    if len(addr) > 320 or addr.count("@") != 1 or any(ch.isspace() or ord(ch) < 33 for ch in addr):
+        return ""
+    local, domain = addr.rsplit("@", 1)
+    if (
+        not local
+        or not domain
+        or " " in domain
+        or "." not in domain
+        or domain.startswith(".")
+        or domain.endswith(".")
+    ):
+        return ""
+    return addr
 
 
 class EmailType(Enum):
@@ -293,46 +339,10 @@ class EmailHeader:
     @property
     def sender_address(self) -> str:
         """Extract the addr-spec from the From header, or '' if invalid."""
-        try:
-            sender = self.sender or ""
-            if "\r" in sender or "\n" in sender:
-                if re.search(r"\r(?!\n)|\n(?![ \t])", sender):
-                    return ""
-                unfolded = re.sub(r"\r?\n[ \t]+", " ", sender)
-                parsed = HeaderRegistry()("From", unfolded)
-                if (
-                    not isinstance(parsed, AddressHeader)
-                    or parsed.defects
-                    or len(parsed.addresses) != 1
-                ):
-                    return ""
-                addr = parsed.addresses[0].addr_spec
-            else:
-                _, addr = email.utils.parseaddr(sender)
-                if not addr:
-                    match = re.search(r"<([^>]*)>", sender)
-                    if match:
-                        _, addr = email.utils.parseaddr(match.group(1))
-        except (TypeError, AttributeError, ValueError, HeaderParseError, IndexError):
-            return ""
-        addr = addr.lower().strip()
-        if (
-            len(addr) > 320
-            or addr.count("@") != 1
-            or any(ch.isspace() or ord(ch) < 33 for ch in addr)
-        ):
-            return ""
-        local, domain = addr.rsplit("@", 1)
-        if (
-            not local
-            or not domain
-            or " " in domain
-            or "." not in domain
-            or domain.startswith(".")
-            or domain.endswith(".")
-        ):
-            return ""
-        return addr
+        sender = self.sender
+        if isinstance(sender, str):
+            return _sender_address(sender)
+        return _sender_address.__wrapped__(sender)
 
     @property
     def domain(self) -> str:

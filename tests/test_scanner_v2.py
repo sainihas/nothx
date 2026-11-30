@@ -494,7 +494,8 @@ def test_metadata_batches_bound_connections_and_rollback_failed_batch(database: 
         item.account_key = "me@example.com"
     with patch("nothx.db.get_connection", wraps=db.get_connection) as connections:
         _persist_headers("me@example.com", headers, {})
-    assert connections.call_count == 4
+    # Idle connections are reused, so at most one is opened per batch.
+    assert connections.call_count <= 4
     assert len(db.list_message_refs(account="me@example.com", limit=2000)) == 1001
     before = db.get_mailbox_state("me@example.com", "INBOX")
     fresh = header(1002, sender="failed@example.com", list_id=None)

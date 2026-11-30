@@ -909,11 +909,13 @@ def test_generation_one_with_only_old_endpoint_blocks_without_network(configured
         patch("nothx.cli.scan_inbox", return_value=scan_result),
         patch("nothx.cli.ClassificationEngine", return_value=engine),
         patch("nothx.unsubscriber._execute_get") as execute_get,
+        patch("nothx.cli._move_persisted_subscription_to_junk", return_value=(1, 0)) as move,
     ):
         result = runner.invoke(run, ["--auto"])
 
     assert result.exit_code == 0
     execute_get.assert_not_called()
+    move.assert_called_once()
     refreshed = db.get_subscription(subscription["id"])
     assert refreshed["policy_action"] == "block"
     operations = db.list_unsubscribe_operations(subscription_id=subscription["id"])
@@ -4006,7 +4008,10 @@ def test_block_command_saves_a_manual_block_and_moves_inbox_mail(configured_cli)
     move.assert_called_once()
     after = db.get_subscription(subscription["id"])
     assert (after["policy_action"], after["policy_source"]) == ("block", "manual")
-    with patch("nothx.cli._move_persisted_subscription_to_junk", return_value=(0, 0)) as again:
+    with (
+        patch("nothx.cli._record_inbox_history", return_value=0),
+        patch("nothx.cli._move_persisted_subscription_to_junk", return_value=(0, 0)) as again,
+    ):
         repeat = runner.invoke(main, ["block", str(subscription["id"]), "--yes"])
     assert repeat.exit_code == 0 and "Already blocked" in repeat.output
     again.assert_not_called()

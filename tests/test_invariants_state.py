@@ -1,4 +1,4 @@
-"""Durable state invariants (docs/invariants.md, INV-27..31).
+"""Durable state invariants (docs/invariants.md, INV-27..32).
 
 All state lives in a temporary HOME and database (``isolated_state``).
 """
@@ -251,3 +251,95 @@ def test_inv31_ensure_utc_is_idempotent_and_keeps_aware_instants(value: datetime
         assert coerced == value
     else:
         assert coerced.replace(tzinfo=None) == value
+
+
+# INV-32 -----------------------------------------------------------------------
+
+TERMINAL_OUTCOMES = ("verified_quiet", "blocked")
+FIXED_INSTANT = datetime(2026, 7, 1, tzinfo=UTC)
+OUTCOME = st.sampled_from(
+    ["requested", "needs_user", "verified_quiet", "ineffective", "failed", "blocked"]
+)
+
+
+def _operation_subscription() -> dict:
+    return db.upsert_subscription(
+        "me@example.com",
+        "list_id",
+        "weekly.example.com",
+        first_seen=FIXED_INSTANT,
+        last_seen=FIXED_INSTANT,
+    )
+
+
+@STATEFUL
+@given(
+    st.sampled_from(["unsubscribe", "block"]),
+    st.booleans(),
+    st.lists(st.tuples(OUTCOME, st.booleans()), min_size=1, max_size=10),
+)
+def test_inv32_terminal_operation_outcomes_never_regress(
+    isolated_state: Path, kind: str, claimed: bool, steps
+) -> None:
+    del isolated_state
+    _reset_tables("unsubscribe_operations", "subscriptions")
+    subscription = _operation_subscription()
+    if claimed:
+        operation, acquired = db.claim_unsubscribe_operation(
+            subscription["id"], "inv32", "worker", kind=kind
+        )
+        assert acquired
+    else:
+        operation = db.get_or_create_unsubscribe_operation(subscription["id"], "inv32", kind=kind)
+    row = operation
+    for outcome, stale_owner in steps:
+        claim_owner = "worker" if stale_owner else None
+        current = row["outcome"]
+        if current in TERMINAL_OUTCOMES and (
+            outcome != current or row["claim_owner"] != claim_owner
+        ):
+            # A repeat or late write to a terminal operation is a no-op.
+            after = db.update_unsubscribe_operation_outcome(
+                row["id"], outcome, claim_owner=claim_owner
+            )
+            assert after == row
+        elif row["claim_owner"] != claim_owner:
+            with pytest.raises(ValueError, match="not owned"):
+                db.update_unsubscribe_operation_outcome(row["id"], outcome, claim_owner=claim_owner)
+        elif current == "requested" and outcome in ("needs_user", "failed"):
+            with pytest.raises(ValueError, match="accepted request"):
+                db.update_unsubscribe_operation_outcome(row["id"], outcome, claim_owner=claim_owner)
+        else:
+            row = db.update_unsubscribe_operation_outcome(
+                row["id"], outcome, claim_owner=claim_owner
+            )
+            assert row["outcome"] == outcome
+            assert row["claim_owner"] is None
+        stored = db.get_unsubscribe_operation(row["id"])
+        assert stored == row
+        if current in TERMINAL_OUTCOMES:
+            assert stored is not None and stored["outcome"] == current
+            assert db.get_subscription(subscription["id"])["last_outcome"] == current
+
+
+@STATEFUL
+@given(st.sampled_from(TERMINAL_OUTCOMES), OUTCOME)
+def test_inv32_block_consent_on_a_terminal_operation_does_not_crash(
+    isolated_state: Path, terminal: str, late: str
+) -> None:
+    """Counterexample: re-recording block consent for a sender already
+    ``blocked`` raised ``Cannot regress terminal outcome blocked`` mid-run."""
+    from nothx import cli
+
+    del isolated_state
+    _reset_tables("unsubscribe_operations", "subscriptions")
+    subscription = _operation_subscription()
+    operation = db.get_or_create_unsubscribe_operation(
+        subscription["id"], "block-consent-v1", kind="block", outcome=terminal
+    )
+    cli._record_persisted_block_needs_consent(subscription)
+    assert db.get_unsubscribe_operation(operation["id"]) == operation
+    after = db.update_unsubscribe_operation_outcome(operation["id"], late)
+    assert after["outcome"] == terminal
+    if late != terminal:
+        assert after == operation

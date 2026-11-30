@@ -21,6 +21,17 @@ class ProviderErrorType(Enum):
     UNKNOWN = "unknown"
 
 
+def sanitize_error_message(error: Exception, key_prefix: str) -> str:
+    """Sanitize error message to avoid exposing API keys."""
+    msg = str(error)
+    sensitive_patterns = ["api_key=", "api-key=", "authorization:", "bearer ", key_prefix]
+    msg_lower = msg.lower()
+    for pattern in sensitive_patterns:
+        if pattern in msg_lower:
+            return "API error (details redacted for security)"
+    return msg
+
+
 @dataclass
 class ProviderError(Exception):
     """Structured error from AI providers."""

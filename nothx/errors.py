@@ -20,14 +20,6 @@ T = TypeVar("T")
 class ErrorCode(Enum):
     """Error codes for classification and categorization."""
 
-    # AI errors
-    AI_PROVIDER_UNAVAILABLE = "ai_provider_unavailable"
-    AI_API_ERROR = "ai_api_error"
-    AI_TIMEOUT = "ai_timeout"
-    AI_RATE_LIMITED = "ai_rate_limited"
-    AI_RESPONSE_PARSE_ERROR = "ai_response_parse_error"
-    AI_INVALID_RESPONSE = "ai_invalid_response"
-
     # IMAP errors
     IMAP_CONNECTION_FAILED = "imap_connection_failed"
     IMAP_AUTH_FAILED = "imap_auth_failed"
@@ -42,23 +34,6 @@ class ErrorCode(Enum):
     OAUTH_FLOW_CANCELLED = "oauth_flow_cancelled"
     OAUTH_NETWORK_ERROR = "oauth_network_error"
     OAUTH_CACHE_ERROR = "oauth_cache_error"
-
-    # HTTP errors
-    HTTP_CONNECTION_ERROR = "http_connection_error"
-    HTTP_TIMEOUT = "http_timeout"
-    HTTP_ERROR_RESPONSE = "http_error_response"
-
-    # Configuration errors
-    CONFIG_INVALID = "config_invalid"
-    CONFIG_MISSING = "config_missing"
-
-    # Database errors
-    DB_CONNECTION_ERROR = "db_connection_error"
-    DB_QUERY_ERROR = "db_query_error"
-
-    # General errors
-    UNKNOWN_ERROR = "unknown_error"
-    VALIDATION_ERROR = "validation_error"
 
 
 @dataclass
@@ -106,12 +81,6 @@ class OAuthReconsentRequired(OAuthError):
 
 class OAuthCancelledError(OAuthError):
     """The user cancelled an in-progress OAuth device flow."""
-
-    pass
-
-
-class HTTPError(NothxError):
-    """HTTP request errors."""
 
     pass
 

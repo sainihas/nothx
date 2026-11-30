@@ -35,6 +35,7 @@ from .mailbox import (
     MailboxDiscovery,
     move_uid_to_junk,
 )
+from .mailbox import _quote_mailbox as _imap_mailbox_arg
 from .mailbox import (
     discover_mailboxes as discover_imap_mailboxes,
 )
@@ -97,13 +98,6 @@ _BODYSTRUCTURE_TOKEN = re.compile(rb"\bBODYSTRUCTURE\s+", re.IGNORECASE)
 def _imap_date(dt: datetime) -> str:
     """Format a datetime as an IMAP search date (DD-Mon-YYYY), locale-independent."""
     return f"{dt.day:02d}-{_IMAP_MONTHS[dt.month - 1]}-{dt.year}"
-
-
-def _imap_mailbox_arg(name: str) -> str:
-    """Quote a configured/discovered mailbox for an IMAP command."""
-    if not name or any(character in name for character in ("\r", "\n", "\0")):
-        raise ValueError("invalid mailbox name")
-    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 logger = logging.getLogger("nothx.imap")

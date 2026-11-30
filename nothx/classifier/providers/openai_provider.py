@@ -3,7 +3,13 @@
 import logging
 from typing import Any
 
-from .base import BaseAIProvider, ProviderError, ProviderErrorType, ProviderResponse
+from .base import (
+    BaseAIProvider,
+    ProviderError,
+    ProviderErrorType,
+    ProviderResponse,
+    sanitize_error_message,
+)
 
 logger = logging.getLogger("nothx.providers.openai")
 
@@ -16,18 +22,6 @@ def _token_limit_kwargs(model: str, max_tokens: int) -> dict[str, int]:
     if model.startswith(_REASONING_MODEL_PREFIXES):
         return {"max_completion_tokens": max_tokens}
     return {"max_tokens": max_tokens}
-
-
-def _sanitize_error_message(error: Exception) -> str:
-    """Sanitize error message to avoid exposing API keys."""
-    msg = str(error)
-    # Common patterns that might contain API keys
-    sensitive_patterns = ["api_key=", "api-key=", "authorization:", "bearer ", "sk-"]
-    msg_lower = msg.lower()
-    for pattern in sensitive_patterns:
-        if pattern in msg_lower:
-            return "API error (details redacted for security)"
-    return msg
 
 
 class OpenAIProvider(BaseAIProvider):
@@ -119,7 +113,7 @@ class OpenAIProvider(BaseAIProvider):
         except AuthenticationError as e:
             raise ProviderError(
                 error_type=ProviderErrorType.AUTHENTICATION_ERROR,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "sk-"),
                 provider=self.name,
                 retryable=False,
                 cause=e,
@@ -143,7 +137,7 @@ class OpenAIProvider(BaseAIProvider):
         except Exception as e:
             raise ProviderError(
                 error_type=ProviderErrorType.UNKNOWN,
-                message=_sanitize_error_message(e),
+                message=sanitize_error_message(e, "sk-"),
                 provider=self.name,
                 retryable=False,
                 cause=e,
@@ -165,4 +159,4 @@ class OpenAIProvider(BaseAIProvider):
         except ImportError:
             return False, "OpenAI SDK not installed. Run: pip install openai"
         except Exception as e:
-            return False, _sanitize_error_message(e)
+            return False, sanitize_error_message(e, "sk-")

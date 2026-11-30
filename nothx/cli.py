@@ -37,6 +37,7 @@ from rich.tree import Tree
 from . import __version__, db, msauth
 from .classifier import ClassificationEngine, get_learner
 from .classifier.ai import test_ai_connection
+from .classifier.engine import protected_threat_needs_review
 from .classifier.heuristics import (
     PERSONAL_MAIL_DOMAINS,
     has_explicit_offer_subject,
@@ -2865,7 +2866,11 @@ def _run_scan(
                 )
                 continue
             if subscription is not None and persisted_threat is not None:
-                if not dry_run and persisted_threat is Action.BLOCK:
+                if (
+                    not dry_run
+                    and persisted_threat is Action.BLOCK
+                    and not protected_threat_needs_review(sender, config)
+                ):
                     db.set_subscription_policy(subscription["id"], "block", source="automatic")
                 classifications[sender.classification_key] = Classification(
                     email_type=EmailType.UNKNOWN,
@@ -3008,6 +3013,21 @@ def _run_scan(
                 action=Action.REVIEW,
                 source="safety_policy",
                 reasoning="Protected non-marketing mail is outside automatic cleanup; authentication failure alone does not establish phishing",
+                recommended_action=classification.recommended_action or classification.action,
+                original_source=classification.original_source or classification.source,
+            )
+
+        if (
+            classification.action is Action.BLOCK
+            and classification.source == "provider_policy"
+            and protected_threat_needs_review(sender, config)
+        ):
+            classification = replace(
+                classification,
+                action=Action.REVIEW,
+                source="safety_policy",
+                reasoning=f"{classification.reasoning}; the sender is protected and "
+                "authentication did not fail, so review before blocking",
                 recommended_action=classification.recommended_action or classification.action,
                 original_source=classification.original_source or classification.source,
             )

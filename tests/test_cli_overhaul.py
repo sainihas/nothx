@@ -3960,6 +3960,43 @@ def test_phishing_sender_is_blocked_without_contact(configured_cli):
     signed.assert_not_called()
 
 
+def _protected_junk_scan(config, **auth):
+    config.unsubscribe_consent_version = CURRENT_UNSUBSCRIBE_CONSENT_VERSION
+    config.mailbox_mutation_consent_version = CURRENT_MAILBOX_MUTATION_CONSENT_VERSION
+    config.safety.never_unsub_domains = ["*.shop.example"]
+    config.save()
+    scan_result, classifications = _junk_block_scan(datetime.now(UTC) - timedelta(days=5))
+    sender = next(iter(scan_result.subscription_stats.values()))
+    for name, value in auth.items():
+        setattr(sender, name, value)
+    return scan_result, classifications, sender
+
+
+def test_protected_sender_filed_as_junk_goes_to_review_not_block(configured_cli):
+    runner, config = configured_cli
+    scan_result, classifications, sender = _protected_junk_scan(
+        config, authenticated_emails=4, dmarc_pass=True
+    )
+
+    _run_signed_junk(runner, scan_result, classifications, blocked=False)
+
+    subscription = db.get_subscription(
+        account=sender.account_key,
+        identity_kind=sender.identity_kind,
+        identity_value=sender.identity_value,
+    )
+    assert subscription is not None and subscription["policy_action"] != "block"
+
+
+def test_protected_sender_filed_as_junk_with_failed_dmarc_is_blocked(configured_cli):
+    runner, config = configured_cli
+    scan_result, classifications, _sender = _protected_junk_scan(
+        config, authenticated_emails=0, dmarc_pass=False
+    )
+
+    _run_signed_junk(runner, scan_result, classifications, blocked=True)
+
+
 def test_registrable_domain_groups_brand_subdomains():
     from nothx.cli import _registrable_domain
 

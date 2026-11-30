@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -376,3 +377,38 @@ def test_inv17_safety_lists_only_widen_protection(domain: str, pattern: str) -> 
         assert matches_safety_pattern(domain, pattern)
     else:
         assert not matches_safety_pattern(domain, pattern)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "auth", "expected"),
+    [
+        ({"junk_keyword_emails": 1}, {"authenticated_emails": 4, "dmarc_pass": True}, "review"),
+        ({"phishing_emails": 1}, {"authenticated_emails": 4}, "review"),
+        ({"provider_threat": True}, {}, "review"),  # unknown authentication is not a failure
+        ({"junk_keyword_emails": 1}, {"authenticated_emails": 0, "dmarc_pass": False}, "block"),
+        ({"phishing_emails": 1}, {"authenticated_emails": 0, "spf_pass": False}, "block"),
+        ({"junk_emails": 1}, {"authentication_failed_emails": 4}, "block"),
+        # Some deliveries authenticated: mixed failures are not spoof evidence.
+        (
+            {"junk_keyword_emails": 1},
+            {"authenticated_emails": 2, "authentication_failed_emails": 2, "dkim_pass": False},
+            "review",
+        ),
+    ],
+)
+def test_provider_junk_from_a_protected_sender_needs_failed_auth_to_block(
+    isolated_state: Path, evidence: dict, auth: dict, expected: str
+) -> None:
+    del isolated_state
+    config = engine_config()
+    config.safety.never_unsub_domains = ["*bank*", "*.chase.com"]
+    engine = ClassificationEngine(config)
+    for domain in ("alerts.examplebank.com", "chase.com", "news.example.com"):
+        sender = SenderStats(domain=domain, total_emails=4, **evidence, **auth)
+        single = engine.classify(sender, persist=False)
+        batch = engine.classify_batch([sender])[sender.classification_key]
+        want = Action.BLOCK if domain == "news.example.com" else Action(expected)
+        assert single.action is want, (domain, single)
+        assert batch.action is want, (domain, batch)
+        if want is Action.REVIEW:
+            assert single.recommended_action is Action.BLOCK

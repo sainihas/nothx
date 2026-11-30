@@ -31,6 +31,37 @@ THOROUGH_UNLISTED_AI_CONFIDENCE = 0.75
 logger = logging.getLogger("nothx.classifier.engine")
 
 
+def fails_authentication(sender: SenderStats) -> bool:
+    """Trusted authentication evidence says this identity is spoofed.
+
+    Every delivery strongly failed, or none authenticated and the aggregate
+    DMARC, DKIM or SPF verdict is a failure. Mixed groups (some deliveries
+    authenticated) are not spoof evidence.
+    """
+    if sender.authentication_failed_emails >= sender.total_emails > 0:
+        return True
+    return sender.authenticated_emails <= 0 and (
+        sender.dmarc_pass is False or sender.dkim_pass is False or sender.spf_pass is False
+    )
+
+
+def protected_threat_needs_review(sender: SenderStats, config: Config) -> bool:
+    """A provider junk/phishing verdict alone must not block a protected sender.
+
+    Protected means ``never_unsub_domains`` or ``always_confirm_domains`` (the
+    defaults cover ``*.gov``, ``*bank*``, ``*health*``) matches the From domain
+    or the List-Id. Failed authentication still allows a block, as a spoof.
+    """
+    values = [sender.domain]
+    if sender.identity_kind == "list_id" and sender.identity_value:
+        values.append(sender.identity_value)
+    patterns = [*config.safety.never_unsub_domains, *config.safety.always_confirm_domains]
+    protected = any(
+        matches_safety_pattern(value, pattern) for value in values for pattern in patterns
+    )
+    return protected and not fails_authentication(sender)
+
+
 class ClassificationEngine:
     """
     Orchestrates the 5-layer classification system:
@@ -225,6 +256,25 @@ class ClassificationEngine:
 
     def _threat_precheck(self, sender: SenderStats) -> Classification | None:
         """Short-circuit provider-vetted junk/phishing without contacting it."""
+        result = self._provider_threat_verdict(sender)
+        if (
+            result is not None
+            and result.action is Action.BLOCK
+            and protected_threat_needs_review(sender, self.config)
+        ):
+            return Classification(
+                email_type=EmailType.UNKNOWN,
+                action=Action.REVIEW,
+                confidence=0.5,
+                reasoning=f"{result.reasoning}; the sender is protected and authentication "
+                "did not fail, so review before blocking",
+                source="safety_policy",
+                recommended_action=Action.BLOCK,
+                original_source=result.source,
+            )
+        return result
+
+    def _provider_threat_verdict(self, sender: SenderStats) -> Classification | None:
         if sender.has_threat_conflict:
             return Classification(
                 email_type=EmailType.UNKNOWN,
